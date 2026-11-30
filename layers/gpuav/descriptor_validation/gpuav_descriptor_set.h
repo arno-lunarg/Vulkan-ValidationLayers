@@ -22,6 +22,7 @@
 #include <vector>
 #include "state_tracker/descriptor_sets.h"
 #include "gpuav/resources/gpuav_vulkan_objects.h"
+#include "gpuav/shaders/instrumentation/descriptor_encoding.h"
 #include "gpuav/spirv/interface.h"
 #include "containers/limits.h"
 
@@ -50,7 +51,7 @@ class DescriptorSetSubState : public vvl::DescriptorSetSubState {
         const uint32_t variable_desc_count = base.GetVariableDescriptorCount();
         return gpuav_tracked_descriptor_count + variable_desc_count;
     }
-    VkDeviceAddress GetDescriptorEncodingsAddress(Validator& gpuav);
+    vko::GpuPointer<shader::DescriptorEncodings> GetDescriptorEncodingsAddress(Validator& gpuav);
 
     const std::vector<gpuav::spirv::BindingLayout> &GetBindingLayouts() const { return binding_layouts_; }
 

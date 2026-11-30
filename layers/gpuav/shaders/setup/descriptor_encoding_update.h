@@ -22,7 +22,7 @@
 #include <cstdint>
 
 namespace gpuav {
-namespace glsl {
+namespace shader {
 using uint = uint32_t;
 #else
 
@@ -37,7 +37,7 @@ using uint = uint32_t;
 using DescriptorEncodingsPtr = uint64_t;
 #else
 
-#include "../instrumentation/descriptor_encoding.h"
+#include "gpuav/shaders/instrumentation/descriptor_encoding.h"
 layout(buffer_reference, scalar) buffer DescriptorEncodingsPtr {
     uint variable_descriptor_count;
     uint padding_;
@@ -53,7 +53,7 @@ struct DescriptorEncodingUpdateShaderPushData {
 };
 
 #ifdef __cplusplus
-}  // namespace glsl
+}  // namespace shader
 }  // namespace gpuav
 #endif
 

@@ -423,8 +423,8 @@ void DebugPrintfPass::CreateBufferWriteFunction(uint32_t argument_count, uint32_
         // We hardcode the array length because
         //   1. We know it and its a bit faster than grabbing the OpArrayLength
         //   2. It allows us to use VK_DESCRIPTOR_MAPPING_SOURCE_INDIRECT_ADDRESS_EXT
-        // We read the array as a uint[] so need to ceil up to 4 bytes (as OpArrayLength does as well)
-        const uint32_t array_length = (module_.settings_.debug_printf_buffer_size + 3) / 4;
+        // Size ceiled to dwords, and data[] starts after written_count member
+        const uint32_t array_length = (module_.settings_.debug_printf_buffer_size + 3) / 4 - gpuav::kDebugPrintf_OutputBuffer_Data;
         const uint32_t array_length_id = type_manager_.GetConstantUInt32(array_length).Id();
 
         const uint32_t less_than_equal_id = module_.TakeNextId();
@@ -476,7 +476,7 @@ void DebugPrintfPass::CreateBufferWriteFunction(uint32_t argument_count, uint32_
         // Matches the code
         //    error_payload.inst_offset | (stage_info.x << kStageId_Shift);
         // found in log_error.comp
-        const uint32_t shift_id = type_manager_.GetConstantUInt32(glsl::kStageId_Shift).Id();
+        const uint32_t shift_id = type_manager_.GetConstantUInt32(shader::kStageId_Shift).Id();
         const uint32_t shift_left_id = module_.TakeNextId();
         const uint32_t stage_info_x = function_param_ids[1];
         store_block.CreateInstruction(spv::OpShiftLeftLogical, {uint32_type_id, shift_left_id, stage_info_x, shift_id});

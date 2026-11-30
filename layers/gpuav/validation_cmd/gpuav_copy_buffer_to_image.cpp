@@ -22,6 +22,7 @@
 #include "gpuav/resources/gpuav_state_trackers.h"
 #include "gpuav/shaders/gpuav_error_header.h"
 #include "gpuav/shaders/validation_cmd/push_data.h"
+#include "gpuav/shaders/validation_cmd/copy_buffer_to_image.h"
 #include "generated/gpuav_offline_spirv.h"
 #include "containers/limits.h"
 #include "containers/container_utils.h"
@@ -36,13 +37,13 @@ struct CopyBufferToImageValidationShader {
 
     struct EmptyPushData {
     } push_constants;
-    valpipe::BoundStorageBuffer src_buffer_binding = {glsl::kPreCopyBufferToImageBinding_SrcBuffer};
-    valpipe::BoundStorageBuffer copy_src_regions_buffer_binding = {glsl::kPreCopyBufferToImageBinding_CopySrcRegions};
+    valpipe::BoundStorageBuffer src_buffer_binding = {shader::kPreCopyBufferToImageBinding_SrcBuffer};
+    valpipe::BoundStorageBuffer copy_src_regions_buffer_binding = {shader::kPreCopyBufferToImageBinding_CopySrcRegions};
 
     static std::vector<VkDescriptorSetLayoutBinding> GetDescriptorSetLayoutBindings() {
-        return {{glsl::kPreCopyBufferToImageBinding_SrcBuffer, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT,
+        return {{shader::kPreCopyBufferToImageBinding_SrcBuffer, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT,
                  nullptr},
-                {glsl::kPreCopyBufferToImageBinding_CopySrcRegions, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
+                {shader::kPreCopyBufferToImageBinding_CopySrcRegions, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
                  VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     }
 
@@ -120,31 +121,10 @@ void CopyBufferToImage(Validator& gpuav, const Location& loc, CommandBufferSubSt
                                                copy_buffer_to_img_info->pRegions[0].imageExtent.height *
                                                copy_buffer_to_img_info->pRegions[0].imageExtent.depth;
 
-        // Needs to be kept in sync with copy_buffer_to_image.comp
-        struct BufferImageCopy {
-            uint32_t src_buffer_byte_offset;
-            uint32_t start_layer;
-            uint32_t layer_count;
-            uint32_t row_extent;
-            uint32_t slice_extent;
-            uint32_t layer_extent;
-            uint32_t pad_[2];
-            int32_t image_offset[4];
-            uint32_t image_extent[4];
-        };
-
-        const VkDeviceSize uniform_buffer_constants_byte_size = (4 +  // image extent
-                                                                 1 +  // block size
-                                                                 1 +  // gpu copy regions count
-                                                                 2    // pad
-                                                                 ) *
-                                                                sizeof(uint32_t);
-
-        const VkDeviceSize buffer_size =
-            uniform_buffer_constants_byte_size + sizeof(BufferImageCopy) * copy_buffer_to_img_info->regionCount;
-        vko::BufferRange copy_src_regions_mem_buffer_range = cb_state.gpu_resources_manager.GetHostCoherentBufferRange(buffer_size);
-
-        auto gpu_regions_u32_ptr = (uint32_t*)copy_src_regions_mem_buffer_range.offset_mapped_ptr;
+        vko::BufferRange<vko::GpuUnboundArray<shader::CopySrcRegions>> copy_src_regions_mem_buffer_range =
+            cb_state.gpu_resources_manager.GetHostCoherentBufferRange<vko::GpuUnboundArray<shader::CopySrcRegions>>(
+                copy_buffer_to_img_info->regionCount);
+        shader::CopySrcRegions* copy_src_regions = copy_src_regions_mem_buffer_range.offset_mapped_ptr;
 
         // Buffer addressing for a depth aspect copy uses the depth aspect format, not the image format
         // https://docs.vulkan.org/spec/latest/chapters/copies.html#copies-buffers-images-rotation-addressing
@@ -153,8 +133,6 @@ void CopyBufferToImage(Validator& gpuav, const Location& loc, CommandBufferSubSt
         const uint32_t block_size = 4;
         const VkExtent3D image_extent = image_state->GetExtent();
         uint32_t gpu_regions_count = 0;
-        BufferImageCopy* gpu_regions_ptr =
-            reinterpret_cast<BufferImageCopy*>(&gpu_regions_u32_ptr[uniform_buffer_constants_byte_size / sizeof(uint32_t)]);
         for (const auto& cpu_region : vvl::make_span(copy_buffer_to_img_info->pRegions, copy_buffer_to_img_info->regionCount)) {
             if (cpu_region.imageSubresource.aspectMask != VK_IMAGE_ASPECT_DEPTH_BIT) {
                 continue;
@@ -168,7 +146,7 @@ void CopyBufferToImage(Validator& gpuav, const Location& loc, CommandBufferSubSt
                 continue;
             }
 
-            BufferImageCopy& gpu_region = gpu_regions_ptr[gpu_regions_count];
+            shader::BufferImageCopy& gpu_region = copy_src_regions->copy_regions()[gpu_regions_count];
             gpu_region.src_buffer_byte_offset = static_cast<uint32_t>(cpu_region.bufferOffset);
             gpu_region.start_layer = cpu_region.imageSubresource.baseArrayLayer;
             gpu_region.layer_count =
@@ -176,14 +154,9 @@ void CopyBufferToImage(Validator& gpuav, const Location& loc, CommandBufferSubSt
             gpu_region.row_extent = std::max(cpu_region.bufferRowLength, image_extent.width * block_size);
             gpu_region.slice_extent = std::max(cpu_region.bufferImageHeight, image_extent.height * gpu_region.row_extent);
             gpu_region.layer_extent = image_extent.depth * gpu_region.slice_extent;
-            gpu_region.image_offset[0] = cpu_region.imageOffset.x;
-            gpu_region.image_offset[1] = cpu_region.imageOffset.y;
-            gpu_region.image_offset[2] = cpu_region.imageOffset.z;
-            gpu_region.image_offset[3] = 0;
-            gpu_region.image_extent[0] = cpu_region.imageExtent.width;
-            gpu_region.image_extent[1] = cpu_region.imageExtent.height;
-            gpu_region.image_extent[2] = cpu_region.imageExtent.depth;
-            gpu_region.image_extent[3] = 0;
+            gpu_region.region_offset = {cpu_region.imageOffset.x, cpu_region.imageOffset.y, cpu_region.imageOffset.z, 0};
+            gpu_region.region_extent = {cpu_region.imageExtent.width, cpu_region.imageExtent.height, cpu_region.imageExtent.depth,
+                                        0};
 
             max_texels_count_in_regions =
                 std::max(max_texels_count_in_regions,
@@ -192,14 +165,9 @@ void CopyBufferToImage(Validator& gpuav, const Location& loc, CommandBufferSubSt
             ++gpu_regions_count;
         }
 
-        gpu_regions_u32_ptr[0] = image_extent.width;
-        gpu_regions_u32_ptr[1] = image_extent.height;
-        gpu_regions_u32_ptr[2] = image_extent.depth;
-        gpu_regions_u32_ptr[3] = 0;
-        gpu_regions_u32_ptr[4] = block_size;
-        gpu_regions_u32_ptr[5] = gpu_regions_count;
-        gpu_regions_u32_ptr[6] = 0;
-        gpu_regions_u32_ptr[7] = 0;
+        copy_src_regions->image_extent = {image_extent.width, image_extent.height, image_extent.depth, 0};
+        copy_src_regions->block_size = block_size;
+        copy_src_regions->copy_regions_count = gpu_regions_count;
 
         shader_resources.src_buffer_binding.info = {copy_buffer_to_img_info->srcBuffer, 0, VK_WHOLE_SIZE};
         shader_resources.copy_src_regions_buffer_binding.info = copy_src_regions_mem_buffer_range.GetDescriptorBufferInfo();
@@ -223,7 +191,7 @@ void CopyBufferToImage(Validator& gpuav, const Location& loc, CommandBufferSubSt
     CommandBufferSubState::ErrorLoggerFunc error_logger = [&gpuav, src_buffer = copy_buffer_to_img_info->srcBuffer](
                                                               const CommandBufferSubState::ErrorLoggerContext& context) {
         bool skip = false;
-        using namespace glsl;
+        using namespace shader;
 
         if (GetErrorGroup(context.error_record) != kErrorGroup_GpuCopyBufferToImage) {
             return skip;
@@ -232,7 +200,7 @@ void CopyBufferToImage(Validator& gpuav, const Location& loc, CommandBufferSubSt
         const uint32_t error_sub_code = GetSubError(context.error_record);
         switch (error_sub_code) {
             case kErrorSubCodePreCopyBufferToImageBufferTexel: {
-                const uint32_t texel_offset = context.error_record[kValCmd_ErrorPayloadDword_0];
+                const uint32_t texel_offset = context.error_record->payload[0];
                 LogObjectList objlist_and_src_buffer = context.objlist;
                 objlist_and_src_buffer.add(src_buffer);
                 const char* vuid = context.loc_with_debug_region.function == vvl::Func::vkCmdCopyMemoryToImageKHR

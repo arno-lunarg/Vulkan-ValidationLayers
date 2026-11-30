@@ -20,6 +20,7 @@
 #include "gpuav/shaders/gpuav_error_codes.h"
 #include "gpuav/shaders/gpuav_error_header.h"
 #include "gpuav/shaders/gpuav_shaders_constants.h"
+#include "gpuav/shaders/instrumentation/vertex_attribute_fetch_oob.h"
 #include "gpuav/spirv/vertex_attribute_fetch_oob_pass.h"
 #include "state_tracker/shader_module.h"
 #include "utils/action_command_utils.h"
@@ -173,16 +174,16 @@ void RegisterVertexAttributeFetchOobValidation(Validator& gpuav, CommandBufferSu
         *local_error_info = *error_info;
         CommandBufferSubState::InstrumentationErrorLogger inst_error_logger = [local_error_info = std::move(local_error_info)](
                                                                                   Validator& gpuav, const Location& loc,
-                                                                                  const uint32_t* error_record,
+                                                                                  const shader::ErrorRecord* error_record,
                                                                                   const InstrumentedShader*,
                                                                                   InstrumentationError& out_error) {
-            if (GetErrorGroup(error_record) != glsl::kErrorGroup_InstIndexedDraw) {
+            if (GetErrorGroup(error_record) != shader::kErrorGroup_InstIndexedDraw) {
                 return false;
             }
 
             const uint32_t error_sub_code = GetSubError(error_record);
-            if (error_sub_code != glsl::kErrorSubCode_IndexedDraw_OOBVertexIndex &&
-                error_sub_code != glsl::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
+            if (error_sub_code != shader::kErrorSubCode_IndexedDraw_OOBVertexIndex &&
+                error_sub_code != shader::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
                 return false;
             }
 
@@ -220,7 +221,7 @@ void RegisterVertexAttributeFetchOobValidation(Validator& gpuav, CommandBufferSu
                     out += "- Vertices count: ";
                     out += std::to_string(vertex_attribute_fetch_limit.max_vertex_attributes_count);
                     out += '\n';
-                    if (error_sub_code == glsl::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
+                    if (error_sub_code == shader::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
                         if (vertex_attribute_fetch_limit.instance_rate_divisor != vvl::kNoIndex32) {
                             out += "  - Instance rate divisor: ";
                             out += std::to_string(vertex_attribute_fetch_limit.instance_rate_divisor);
@@ -245,13 +246,13 @@ void RegisterVertexAttributeFetchOobValidation(Validator& gpuav, CommandBufferSu
                 out += " bytes\n";
             };
 
-            if (error_sub_code == glsl::kErrorSubCode_IndexedDraw_OOBVertexIndex) {
+            if (error_sub_code == shader::kErrorSubCode_IndexedDraw_OOBVertexIndex) {
                 out_error.message += "Vertex index ";
-                const uint32_t oob_vertex_index = error_record[glsl::kHeader_StageInfoOffset_0];
+                const uint32_t oob_vertex_index = error_record->header.stage_info_0;
                 out_error.message += std::to_string(oob_vertex_index);
-            } else if (error_sub_code == glsl::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
+            } else if (error_sub_code == shader::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
                 out_error.message += "Instance index ";
-                const uint32_t oob_instance_index = error_record[glsl::kHeader_StageInfoOffset_1];
+                const uint32_t oob_instance_index = error_record->header.stage_info_1;
                 out_error.message += std::to_string(oob_instance_index);
                 const uint32_t instance_rate_divisor =
                     local_error_info->vertex_attribute_fetch_limit_instance_input_rate->instance_rate_divisor;
@@ -264,27 +265,27 @@ void RegisterVertexAttributeFetchOobValidation(Validator& gpuav, CommandBufferSu
                 }
             }
 
-            if (error_sub_code == glsl::kErrorSubCode_IndexedDraw_OOBVertexIndex) {
+            if (error_sub_code == shader::kErrorSubCode_IndexedDraw_OOBVertexIndex) {
                 out_error.message +=
                     ", using VK_VERTEX_INPUT_RATE_VERTEX, has caused an OOB access within a bound vertex buffer.\n";
 
-            } else if (error_sub_code == glsl::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
+            } else if (error_sub_code == shader::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
                 out_error.message +=
                     ", using VK_VERTEX_INPUT_RATE_INSTANCE, has caused an OOB access within a bound vertex buffer.\n";
             }
 
-            if (error_sub_code == glsl::kErrorSubCode_IndexedDraw_OOBVertexIndex) {
+            if (error_sub_code == shader::kErrorSubCode_IndexedDraw_OOBVertexIndex) {
                 add_vertex_buffer_binding_info(*local_error_info->vertex_attribute_fetch_limit_vertex_input_rate,
                                                out_error.message);
                 add_vertex_attribute_info(*local_error_info->vertex_attribute_fetch_limit_vertex_input_rate, out_error.message);
 
-            } else if (error_sub_code == glsl::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
+            } else if (error_sub_code == shader::kErrorSubCode_IndexedDraw_OOBInstanceIndex) {
                 add_vertex_buffer_binding_info(*local_error_info->vertex_attribute_fetch_limit_instance_input_rate,
                                                out_error.message);
                 add_vertex_attribute_info(*local_error_info->vertex_attribute_fetch_limit_instance_input_rate, out_error.message);
             }
 
-            if (error_sub_code == glsl::kErrorSubCode_IndexedDraw_OOBVertexIndex) {
+            if (error_sub_code == shader::kErrorSubCode_IndexedDraw_OOBVertexIndex) {
                 const uint32_t index_byte_size = IndexTypeByteSize(local_error_info->index_buffer_binding->index_type);
                 assert(index_byte_size != 0);  // Should never be VK_INDEX_TYPE_NONE_KHR
                 const uint32_t max_indices_in_buffer =
@@ -318,30 +319,31 @@ void RegisterVertexAttributeFetchOobValidation(Validator& gpuav, CommandBufferSu
     });
 
     auto get_vertex_attribute_fetch_limits_buffer_range = [error_info](CommandBufferSubState& cb) {
-        vko::BufferRange vertex_attribute_fetch_limits_buffer_range =
-            cb.gpu_resources_manager.GetHostCoherentBufferRange(4 * sizeof(uint32_t));
+        vko::BufferRange<shader::VertexAttributeFetchLimits> vertex_attribute_fetch_limits_buffer_range =
+            cb.gpu_resources_manager.GetHostCoherentBufferRange<shader::VertexAttributeFetchLimits>();
         if (vertex_attribute_fetch_limits_buffer_range.buffer == VK_NULL_HANDLE) {
             return vertex_attribute_fetch_limits_buffer_range;
         }
 
-        auto vertex_attribute_fetch_limits_buffer_ptr = (uint32_t*)vertex_attribute_fetch_limits_buffer_range.offset_mapped_ptr;
+        shader::VertexAttributeFetchLimits* vertex_attribute_fetch_limits_buffer_ptr =
+            vertex_attribute_fetch_limits_buffer_range.offset_mapped_ptr;
 
         const auto [vertex_attribute_fetch_limit_vertex_input_rate, vertex_attribute_fetch_limit_instance_input_rate] =
             GetVertexAttributeFetchLimits(cb.base);
         if (vertex_attribute_fetch_limit_vertex_input_rate.has_value()) {
-            vertex_attribute_fetch_limits_buffer_ptr[0] = 1u;
-            vertex_attribute_fetch_limits_buffer_ptr[1] =
+            vertex_attribute_fetch_limits_buffer_ptr->has_max_vbb_vertex_input_rate = 1u;
+            vertex_attribute_fetch_limits_buffer_ptr->vertex_attribute_fetch_limit_vertex_input_rate =
                 (uint32_t)vertex_attribute_fetch_limit_vertex_input_rate->max_vertex_attributes_count;
         } else {
-            vertex_attribute_fetch_limits_buffer_ptr[0] = 0u;
+            vertex_attribute_fetch_limits_buffer_ptr->has_max_vbb_vertex_input_rate = 0u;
         }
 
         if (vertex_attribute_fetch_limit_instance_input_rate.has_value()) {
-            vertex_attribute_fetch_limits_buffer_ptr[2] = 1u;
-            vertex_attribute_fetch_limits_buffer_ptr[3] =
+            vertex_attribute_fetch_limits_buffer_ptr->has_max_vbb_instance_input_rate = 1u;
+            vertex_attribute_fetch_limits_buffer_ptr->vertex_attribute_fetch_limit_instance_input_rate =
                 (uint32_t)vertex_attribute_fetch_limit_instance_input_rate->max_vertex_attributes_count;
         } else {
-            vertex_attribute_fetch_limits_buffer_ptr[2] = 0u;
+            vertex_attribute_fetch_limits_buffer_ptr->has_max_vbb_instance_input_rate = 0u;
         }
 
         error_info->vertex_attribute_fetch_limit_vertex_input_rate = vertex_attribute_fetch_limit_vertex_input_rate;
@@ -359,7 +361,8 @@ void RegisterVertexAttributeFetchOobValidation(Validator& gpuav, CommandBufferSu
             }
 
             if (vvl::IsCommandDrawVertexIndexed(loc.function)) {
-                vko::BufferRange buffer_range = get_vertex_attribute_fetch_limits_buffer_range(cb);
+                vko::BufferRange<shader::VertexAttributeFetchLimits> buffer_range =
+                    get_vertex_attribute_fetch_limits_buffer_range(cb);
                 if (buffer_range.buffer == VK_NULL_HANDLE) {
                     return;
                 }
@@ -380,7 +383,7 @@ void RegisterVertexAttributeFetchOobValidation(Validator& gpuav, CommandBufferSu
                 out_update.address = resource.buffer.Address();
             }
 
-            out_update.binding = glsl::kBindingInstVertexAttributeFetchLimits;
+            out_update.binding = shader::kBindingInstVertexAttributeFetchLimits;
         });
 }
 

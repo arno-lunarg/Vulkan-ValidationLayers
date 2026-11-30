@@ -94,28 +94,28 @@ void UpdateInstrumentationDescBuffer(Validator& gpuav, CommandBufferSubState& cb
     if (gpuav.gpuav_settings.IsShaderInstrumentationEnabled()) {
         address_info.address = cb_state.GetErrorOutputBufferRange().offset_address;
         address_info.range = cb_state.GetErrorOutputBufferRange().size;
-        binding_offset = gpuav.resource_descriptor_buffer_offsets_[glsl::kBindingInstErrorBuffer];
+        binding_offset = gpuav.resource_descriptor_buffer_offsets_[shader::kBindingInstErrorBuffer];
         uint8_t* descriptor_offset = descriptor_start + binding_offset;
         DispatchGetDescriptorEXT(gpuav.device, &get_info,
                                  gpuav.phys_dev_ext_props.descriptor_buffer_props.storageBufferDescriptorSize, descriptor_offset);
 
         address_info.address = gpuav.global_indices_buffer_.Address() + action_command_index_offset;
         address_info.range = 4;
-        binding_offset = gpuav.resource_descriptor_buffer_offsets_[glsl::kBindingInstActionIndex];
+        binding_offset = gpuav.resource_descriptor_buffer_offsets_[shader::kBindingInstActionIndex];
         descriptor_offset = descriptor_start + binding_offset;
         DispatchGetDescriptorEXT(gpuav.device, &get_info,
                                  gpuav.phys_dev_ext_props.descriptor_buffer_props.storageBufferDescriptorSize, descriptor_offset);
 
         address_info.address = gpuav.global_indices_buffer_.Address() + resource_index_offset;
         address_info.range = 4;
-        binding_offset = gpuav.resource_descriptor_buffer_offsets_[glsl::kBindingInstCmdResourceIndex];
+        binding_offset = gpuav.resource_descriptor_buffer_offsets_[shader::kBindingInstCmdResourceIndex];
         descriptor_offset = descriptor_start + binding_offset;
         DispatchGetDescriptorEXT(gpuav.device, &get_info,
                                  gpuav.phys_dev_ext_props.descriptor_buffer_props.storageBufferDescriptorSize, descriptor_offset);
 
         address_info.address = cb_state.cmd_errors_counts_buffer_.Address();
         address_info.range = cb_state.cmd_errors_counts_buffer_.Size();
-        binding_offset = gpuav.resource_descriptor_buffer_offsets_[glsl::kBindingInstCmdErrorsCount];
+        binding_offset = gpuav.resource_descriptor_buffer_offsets_[shader::kBindingInstCmdErrorsCount];
         descriptor_offset = descriptor_start + binding_offset;
         DispatchGetDescriptorEXT(gpuav.device, &get_info,
                                  gpuav.phys_dev_ext_props.descriptor_buffer_props.storageBufferDescriptorSize, descriptor_offset);
@@ -144,16 +144,16 @@ void UpdateInstrumentationDescHeap(Validator& gpuav, CommandBufferSubState& cb_s
                                    uint32_t resource_index_offset, const Location& loc) {
     if (gpuav.gpuav_settings.IsShaderInstrumentationEnabled()) {
         // Error output buffer
-        indirect_memory[glsl::kBindingInstErrorBuffer] = cb_state.GetErrorOutputBufferRange().offset_address;
+        indirect_memory[shader::kBindingInstErrorBuffer] = cb_state.GetErrorOutputBufferRange().offset_address;
 
         // Buffer holding action command index in command buffer
-        indirect_memory[glsl::kBindingInstActionIndex] = gpuav.global_indices_buffer_.Address() + action_command_index_offset;
+        indirect_memory[shader::kBindingInstActionIndex] = gpuav.global_indices_buffer_.Address() + action_command_index_offset;
 
         // Buffer holding a resource index from the per command buffer command resources list
-        indirect_memory[glsl::kBindingInstCmdResourceIndex] = gpuav.global_indices_buffer_.Address() + resource_index_offset;
+        indirect_memory[shader::kBindingInstCmdResourceIndex] = gpuav.global_indices_buffer_.Address() + resource_index_offset;
 
         // Errors count buffer
-        indirect_memory[glsl::kBindingInstCmdErrorsCount] = cb_state.cmd_errors_counts_buffer_.Address();
+        indirect_memory[shader::kBindingInstCmdErrorsCount] = cb_state.cmd_errors_counts_buffer_.Address();
     }
 
     for (const auto& func : vvl::make_span(cb_state.on_instrumentation_common_desc_update_functions)) {
@@ -183,7 +183,7 @@ void UpdateInstrumentationDescSet(Validator& gpuav, CommandBufferSubState& cb_st
             error_output_desc_buffer_info.range = cb_state.GetErrorOutputBufferRange().size;
 
             VkWriteDescriptorSet wds = vku::InitStructHelper();
-            wds.dstBinding = glsl::kBindingInstErrorBuffer;
+            wds.dstBinding = shader::kBindingInstErrorBuffer;
             wds.descriptorCount = 1;
             wds.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             wds.pBufferInfo = &error_output_desc_buffer_info;
@@ -199,7 +199,7 @@ void UpdateInstrumentationDescSet(Validator& gpuav, CommandBufferSubState& cb_st
             indices_desc_buffer_info.offset = 0;
 
             VkWriteDescriptorSet wds = vku::InitStructHelper();
-            wds.dstBinding = glsl::kBindingInstActionIndex;
+            wds.dstBinding = shader::kBindingInstActionIndex;
             wds.descriptorCount = 1;
             wds.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
             wds.pBufferInfo = &indices_desc_buffer_info;
@@ -210,7 +210,7 @@ void UpdateInstrumentationDescSet(Validator& gpuav, CommandBufferSubState& cb_st
         // Buffer holding a resource index from the per command buffer command resources list
         {
             VkWriteDescriptorSet wds = vku::InitStructHelper();
-            wds.dstBinding = glsl::kBindingInstCmdResourceIndex;
+            wds.dstBinding = shader::kBindingInstCmdResourceIndex;
             wds.descriptorCount = 1;
             wds.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
             wds.pBufferInfo = &indices_desc_buffer_info;
@@ -225,7 +225,7 @@ void UpdateInstrumentationDescSet(Validator& gpuav, CommandBufferSubState& cb_st
             cmd_errors_counts_desc_buffer_info.offset = 0;
 
             VkWriteDescriptorSet wds = vku::InitStructHelper();
-            wds.dstBinding = glsl::kBindingInstCmdErrorsCount;
+            wds.dstBinding = shader::kBindingInstCmdErrorsCount;
             wds.descriptorCount = 1;
             wds.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             wds.pBufferInfo = &cmd_errors_counts_desc_buffer_info;
@@ -284,7 +284,7 @@ static bool WasInstrumented(const LastBound& last_bound) {
 // keeps a copy, but it can be destroyed after the pipeline is created and before it is submitted.)
 //
 bool LogInstrumentationError(Validator& gpuav, const VkCommandBuffer cb_handle, const LogObjectList& objlist,
-                             const CommonInstrumentationErrorInfo& error_info, const uint32_t* error_record,
+                             const CommonInstrumentationErrorInfo& error_info, const shader::ErrorRecord* error_record,
                              const Location& loc_with_debug_region, const GpuError& gpu_error,
                              const std::vector<CommandBufferSubState::InstrumentationErrorLogger>& error_loggers) {
     // The second word in the debug output buffer is the number of words that would have
@@ -303,7 +303,7 @@ bool LogInstrumentationError(Validator& gpuav, const VkCommandBuffer cb_handle, 
     // Lookup the VkShaderModule handle and SPIR-V code used to create the shader, using the unique shader ID value returned
     // by the instrumented shader.
     const InstrumentedShader* instrumented_shader = nullptr;
-    const uint32_t unique_shader_id = error_record[glsl::kHeader_ShaderIdErrorOffset] & glsl::kShaderIdMask;
+    const uint32_t unique_shader_id = error_record->header.shader_error_encoding & shader::kShaderIdMask;
     auto it = gpuav.instrumented_shaders_map_.find(unique_shader_id);
     if (it != gpuav.instrumented_shaders_map_.end()) {
         instrumented_shader = &it->second;
@@ -320,7 +320,7 @@ bool LogInstrumentationError(Validator& gpuav, const VkCommandBuffer cb_handle, 
     assert(error_found);
     if (error_found) {
         std::string debug_info_message = gpuav.GenerateDebugInfoMessage(
-            cb_handle, error_record, instrumented_shader, error_info.pipeline_bind_point, error_info.action_command_index);
+            cb_handle, error_record->header, instrumented_shader, error_info.pipeline_bind_point, error_info.action_command_index);
 
         gpuav.LogGpuError(gpu_error, error.vuid.c_str(), objlist, loc_with_debug_region, "%s\n%s", error.message.c_str(),
                           debug_info_message.c_str());
@@ -449,9 +449,9 @@ void PreCallSetupShaderInstrumentationResourcesDescriptorHeap(Validator& gpuav, 
         return;
     }
 
-    const vko::BufferRange& cb_local_desc_heap =
-        cb_state.gpu_resources_manager.GetHostCoherentBufferRange(gpuav.heap_indirect_buffer_stride_);
-    uint8_t* cb_local_desc_heap_ptr = static_cast<uint8_t*>(cb_local_desc_heap.offset_mapped_ptr);
+    vko::BufferRange<vko::Array<VkDeviceAddress>> cb_local_desc_heap =
+        cb_state.gpu_resources_manager.GetHostCoherentBufferRange<vko::Array<VkDeviceAddress>>(
+            shader::kTotalInstrumentationBindings);
 
     const uint32_t error_logger_index = cb_state.GetErrorLoggerIndex();
 
@@ -460,8 +460,8 @@ void PreCallSetupShaderInstrumentationResourcesDescriptorHeap(Validator& gpuav, 
     const uint32_t action_command_index_offset = common_error_info.action_command_index * gpuav.indices_buffer_alignment_;
     const uint32_t resource_index_offset = error_logger_index * gpuav.indices_buffer_alignment_;
 
-    UpdateInstrumentationDescHeap(gpuav, cb_state, last_bound, (VkDeviceAddress*)cb_local_desc_heap_ptr,
-                                  action_command_index_offset, resource_index_offset, loc);
+    UpdateInstrumentationDescHeap(gpuav, cb_state, last_bound, cb_local_desc_heap.offset_mapped_ptr, action_command_index_offset,
+                                  resource_index_offset, loc);
 
     VkDeviceAddress gpuav_data_address = cb_local_desc_heap.offset_address;
     VkPushDataInfoEXT push_data_info = vku::InitStructHelper();

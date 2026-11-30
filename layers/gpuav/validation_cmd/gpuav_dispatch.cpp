@@ -32,11 +32,11 @@ struct DispatchValidationShader {
     static size_t GetSpirvSize() { return validation_cmd_dispatch_comp_size * sizeof(uint32_t); }
     static const uint32_t* GetSpirv() { return validation_cmd_dispatch_comp; }
 
-    glsl::DispatchPushData push_constants{};
-    valpipe::BoundStorageBuffer indirect_buffer_binding = {glsl::kPreDispatchBinding_DispatchIndirectBuffer};
+    shader::DispatchPushData push_constants{};
+    valpipe::BoundStorageBuffer indirect_buffer_binding = {shader::kPreDispatchBinding_DispatchIndirectBuffer};
 
     static std::vector<VkDescriptorSetLayoutBinding> GetDescriptorSetLayoutBindings() {
-        return {{glsl::kPreDispatchBinding_DispatchIndirectBuffer, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
+        return {{shader::kPreDispatchBinding_DispatchIndirectBuffer, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
                  VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     }
 
@@ -106,7 +106,7 @@ void DispatchIndirect(Validator& gpuav, const Location& loc, CommandBufferSubSta
 
     CommandBufferSubState::ErrorLoggerFunc error_logger = [&gpuav](const CommandBufferSubState::ErrorLoggerContext& context) {
         bool skip = false;
-        using namespace glsl;
+        using namespace shader;
 
         if (GetErrorGroup(context.error_record) != kErrorGroup_GpuPreDispatch) {
             return skip;
@@ -115,7 +115,7 @@ void DispatchIndirect(Validator& gpuav, const Location& loc, CommandBufferSubSta
         const uint32_t error_sub_code = GetSubError(context.error_record);
         switch (error_sub_code) {
             case kErrorSubCode_PreDispatch_CountLimitX: {
-                uint32_t count = context.error_record[kValCmd_ErrorPayloadDword_0];
+                uint32_t count = context.error_record->payload[0];
                 skip |= gpuav.LogGpuError(context.gpu_error, "VUID-VkDispatchIndirectCommand-x-00417", context.objlist,
                                           context.loc_with_debug_region,
                                           "Indirect dispatch VkDispatchIndirectCommand::x of %" PRIu32
@@ -124,7 +124,7 @@ void DispatchIndirect(Validator& gpuav, const Location& loc, CommandBufferSubSta
                 break;
             }
             case kErrorSubCode_PreDispatch_CountLimitY: {
-                uint32_t count = context.error_record[kValCmd_ErrorPayloadDword_0];
+                uint32_t count = context.error_record->payload[0];
                 skip |= gpuav.LogGpuError(context.gpu_error, "VUID-VkDispatchIndirectCommand-y-00418", context.objlist,
                                           context.loc_with_debug_region,
                                           "Indirect dispatch VkDispatchIndirectCommand::y of %" PRIu32
@@ -133,7 +133,7 @@ void DispatchIndirect(Validator& gpuav, const Location& loc, CommandBufferSubSta
                 break;
             }
             case kErrorSubCode_PreDispatch_CountLimitZ: {
-                uint32_t count = context.error_record[kValCmd_ErrorPayloadDword_0];
+                uint32_t count = context.error_record->payload[0];
                 skip |= gpuav.LogGpuError(context.gpu_error, "VUID-VkDispatchIndirectCommand-z-00419", context.objlist,
                                           context.loc_with_debug_region,
                                           "Indirect dispatch VkDispatchIndirectCommand::z of %" PRIu32

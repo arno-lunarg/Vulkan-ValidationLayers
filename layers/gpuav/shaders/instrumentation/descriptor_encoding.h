@@ -17,12 +17,62 @@
 #ifndef DESCRIPTOR_ENCODINGS_H
 #define DESCRIPTOR_ENCODINGS_H
 
+#include "gpuav/shaders/gpuav_shader_struct_definition.h"
+
+#ifdef __cplusplus
+#include "gpuav/shaders/gpuav_shaders_constants.h"
+// vvl::DescriptorClass
+#include "state_tracker/descriptor_sets.h"
+#endif
+
+SHADER_STRUCT_DECLARATIONS_BEG()
+
 struct DescriptorEncoding {
     uint id;
     uint dword_0;
     // As of writing only used for Acceleration Structure descriptors,
     // see corresponding GetDescriptorEncoding in gpuav_descriptor_set.cpp
     uvec2 dwords_1_2;
+
+#ifdef __cplusplus
+    DescriptorEncoding() = default;
+    DescriptorEncoding(vvl::DescriptorClass dc, uint32_t id_, uint32_t data = 1)
+        : id(ClassToShaderBits(dc) | id_), dword_0(data), dwords_1_2(0) {}
+
+    static uint32_t ClassToShaderBits(vvl::DescriptorClass dc) {
+        switch (dc) {
+            case vvl::DescriptorClass::PlainSampler:
+                return (shader::kSamplerDesc << kDescBitShift);
+            case vvl::DescriptorClass::ImageSampler:
+                return (shader::kImageSamplerDesc << kDescBitShift);
+            case vvl::DescriptorClass::Image:
+                return (shader::kImageDesc << kDescBitShift);
+            case vvl::DescriptorClass::TexelBuffer:
+                return (shader::kTexelDesc << kDescBitShift);
+            case vvl::DescriptorClass::GeneralBuffer:
+                return (shader::kBufferDesc << kDescBitShift);
+            case vvl::DescriptorClass::InlineUniform:
+                return (shader::kInlineUniformDesc << kDescBitShift);
+            case vvl::DescriptorClass::AccelerationStructure:
+                return (shader::kAccelDesc << kDescBitShift);
+            case vvl::DescriptorClass::Tensor:
+                return (shader::kTensorDesc << kDescBitShift);
+            case vvl::DescriptorClass::Mutable:
+            case vvl::DescriptorClass::Invalid:
+                assert(false);
+                break;
+        }
+        return 0;
+    }
+#endif
 };
+
+SHADER_STRUCT_POINTER_WITH_UNBOUND_ARRAY_BEG(DescriptorEncodings)
+uint variable_descriptor_count;
+uint padding_;
+SHADER_STRUCT_UNBOUND_ARRAY(DescriptorEncoding, encodings)
+SHADER_STRUCT_POINTER_WITH_UNBOUND_ARRAY_END()
+
+SHADER_STRUCT_DECLARATIONS_END()
 
 #endif

@@ -21,13 +21,13 @@
 
 #ifdef __cplusplus
 namespace gpuav {
-namespace glsl {
+namespace shader {
 #endif
 
 // Error Groups
 //
 // These will match one-for-one with the file found in gpu_shader folder
-// Note - We currently have a max of 256 slots for error groups (see kHeader_ShaderIdErrorOffset)
+// We currently have a max of 256 slots for error groups (see GpuAvRecordHeader::shader_error_encoding)
 const int kErrorGroup_InstDescriptorIndexingOOB = 1;
 const int kErrorGroup_InstBufferDeviceAddress = 2;
 const int kErrorGroup_GpuPreDraw = 4;
@@ -247,7 +247,7 @@ const int kErrorSubCode_PreBuildAccelerationStructures_AabbBufferActiveStatusUpd
 const int kErrorSubCode_PreBuildAccelerationStructures_BlasNotBuilt = 15;
 
 #ifdef __cplusplus
-}  // namespace glsl
+}  // namespace shader
 }  // namespace gpuav
 #endif
 #endif

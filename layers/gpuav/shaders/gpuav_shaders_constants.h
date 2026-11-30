@@ -22,7 +22,7 @@
 
 #ifdef __cplusplus
 namespace gpuav {
-namespace glsl {
+namespace shader {
 using uint = unsigned int;
 
 // Upper bound for maxUpdateAfterBindDescriptorsInAllPools. This value needs to
@@ -32,27 +32,6 @@ using uint = unsigned int;
 const uint kDebugInputBindlessMaxDescriptors = 1024u * 1024u * 4u;
 
 #endif
-
-// Offsets into the error buffer
-// -----------------------------
-
-// Flags controlling the behavior of instrumentation code
-const uint error_buffer_flags_member_offset = 0;
-
-// Values stored at output_flags_offset
-const uint inst_buffer_oob_enabled = 0x1;
-
-// Error buffer size
-const uint error_buffer_u32_size_member_offset = 1;
-
-// Used error buffer size.
-// Shaders will atomically read and update this value so as not to
-// overwrite each others records. This value must be initialized to zero
-const uint error_buffer_used_size_member_offset = 2;
-
-// Start of the stream of records written by the instrumented shaders.
-// Each record represents a validation error. The format of the records is documented below.
-const uint error_buffer_data_member_offset = 3;
 
 // Maximum errors a cmd is allowed to log
 const uint kMaxErrorsPerCmd = 6;
@@ -88,7 +67,7 @@ const int kBindingInstActionIndex = 7;
 const int kBindingInstCmdResourceIndex = 8;
 const int kBindingInstCmdErrorsCount = 9;
 const int kBindingInstVertexAttributeFetchLimits = 10;
-const int kTotalBindings = 11;
+const int kTotalInstrumentationBindings = 11;
 
 // Validation pipelines
 // ---
@@ -171,7 +150,7 @@ const int kDebugInputBuffAddrLengthOffset = 0;
 // We make some assumptions from profiling that we can maintain these limits and squeeze all this information in a single dword
 // these values are asserted for and can be adjusted if we edge cases that matter
 //
-// glsl::indices_count is set at 1u << 13 (8192) used to set the action cmd index
+// shader::indices_count is set at 1u << 13 (8192) used to set the action cmd index
 //
 // // We use a single bit mark if this descriptor was accessed or not
 const uint kPostProcessMetaMaskAccessed = 1u << 31;
@@ -190,7 +169,7 @@ const uint kSharedMemoryDataRace_InstOffsetBits = 0x1FFFFu;
 const uint kSharedMemoryDataRace_InstOffsetMax = kSharedMemoryDataRace_InstOffsetBits - 1;  // 0x1FFFF reserved
 
 #ifdef __cplusplus
-}  // namespace glsl
+}  // namespace shader
 }  // namespace gpuav
 #endif
 #endif

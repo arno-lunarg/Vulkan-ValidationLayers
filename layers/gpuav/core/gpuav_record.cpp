@@ -258,23 +258,23 @@ void Instance::PostCallRecordGetPhysicalDeviceProperties2(VkPhysicalDevice physi
     // override all possible places maxUpdateAfterBindDescriptorsInAllPools can be set
     auto* desc_indexing_props = vku::FindStructInPNextChain<VkPhysicalDeviceDescriptorIndexingProperties>(device_props2->pNext);
     if (desc_indexing_props &&
-        desc_indexing_props->maxUpdateAfterBindDescriptorsInAllPools > glsl::kDebugInputBindlessMaxDescriptors) {
+        desc_indexing_props->maxUpdateAfterBindDescriptorsInAllPools > shader::kDebugInputBindlessMaxDescriptors) {
         std::ostringstream ss;
         ss << "\tSetting VkPhysicalDeviceDescriptorIndexingProperties::maxUpdateAfterBindDescriptorsInAllPools to "
-           << glsl::kDebugInputBindlessMaxDescriptors;
+           << shader::kDebugInputBindlessMaxDescriptors;
         adjustment_warnings += ss.str();
         adjustment_warnings += '\n';
-        desc_indexing_props->maxUpdateAfterBindDescriptorsInAllPools = glsl::kDebugInputBindlessMaxDescriptors;
+        desc_indexing_props->maxUpdateAfterBindDescriptorsInAllPools = shader::kDebugInputBindlessMaxDescriptors;
     }
 
     auto* vk12_props = vku::FindStructInPNextChain<VkPhysicalDeviceVulkan12Properties>(device_props2->pNext);
-    if (vk12_props && vk12_props->maxUpdateAfterBindDescriptorsInAllPools > glsl::kDebugInputBindlessMaxDescriptors) {
+    if (vk12_props && vk12_props->maxUpdateAfterBindDescriptorsInAllPools > shader::kDebugInputBindlessMaxDescriptors) {
         std::ostringstream ss;
         ss << "\tSetting VkPhysicalDeviceVulkan12Properties::maxUpdateAfterBindDescriptorsInAllPools to "
-           << glsl::kDebugInputBindlessMaxDescriptors;
+           << shader::kDebugInputBindlessMaxDescriptors;
         adjustment_warnings += ss.str();
         adjustment_warnings += '\n';
-        vk12_props->maxUpdateAfterBindDescriptorsInAllPools = glsl::kDebugInputBindlessMaxDescriptors;
+        vk12_props->maxUpdateAfterBindDescriptorsInAllPools = shader::kDebugInputBindlessMaxDescriptors;
     }
 
     if (auto* desc_buffer_props =
@@ -296,7 +296,8 @@ void Instance::PostCallRecordGetPhysicalDeviceProperties2(VkPhysicalDevice physi
             // allocate every possible byte on the GPU and our estimate is too small.
             //
             // storageBufferDescriptorSize is almost always 64 bytes
-            VkDeviceSize buffer_indirect_buffer_stride = desc_buffer_props->storageBufferDescriptorSize * glsl::kTotalBindings;
+            VkDeviceSize buffer_indirect_buffer_stride =
+                desc_buffer_props->storageBufferDescriptorSize * shader::kTotalInstrumentationBindings;
             const VkDeviceSize bytes_to_reserve = buffer_indirect_buffer_stride * gpuav_settings.indices_buffer_count;
             desc_buffer_props->resourceDescriptorBufferAddressSpaceSize -= bytes_to_reserve;
             desc_buffer_props->descriptorBufferAddressSpaceSize -= bytes_to_reserve;

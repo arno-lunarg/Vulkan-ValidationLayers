@@ -21,6 +21,8 @@
 
 #include "containers/custom_containers.h"
 #include "containers/range.h"
+#include "utils/cast_utils.h"
+#include "gpuav/shaders/gpuav_shader_struct_definition.h"
 
 #include <cassert>
 #include <memory>
@@ -55,6 +57,7 @@ class DescriptorSetManager {
     mutable std::mutex lock_;
 };
 
+// #ARNO_TODO only have *typed* buffers (template <typename T>) ?
 class Buffer {
   public:
     explicit Buffer(Validator &gpuav) : gpuav(gpuav) {}
@@ -62,7 +65,12 @@ class Buffer {
     // Warps VMA calls to simplify error reporting.
     // No error propagation, but if hitting a VMA error, GPU-AV is likely not going to recover anyway.
 
+    // #ARNO_TODO at least kill GetMappedPtr and use Ptr instead
     [[nodiscard]] void *GetMappedPtr() const;
+    template <typename T>
+    [[nodiscard]] T* Ptr() {
+        return (T*)mapped_ptr;
+    }
     void FlushAllocation(VkDeviceSize offset = 0, VkDeviceSize size = VK_WHOLE_SIZE) const;
     void InvalidateAllocation(VkDeviceSize offset = 0, VkDeviceSize size = VK_WHOLE_SIZE) const;
 
@@ -87,20 +95,80 @@ class Buffer {
     void *mapped_ptr = nullptr;
 };
 
+// #ARNO_TODO actually Array and GpuUnboundArray are the same thing, merge them
+// Use BufferRange<Array<T>> for a range holding an array of T:
+template <typename T>
+struct Array {};
+
+// Use BufferRange<GpuUnboundArray<T>> for a shader struct T ending with an unbound array
+template <typename T>
+struct GpuUnboundArray {};
+
+namespace internal {
+template <typename T>
+struct BufferRangeByteSize {
+    static VkDeviceSize Get(VkDeviceSize) { return sizeof(T); }
+};
+template <>
+struct BufferRangeByteSize<uint8_t> {
+    static VkDeviceSize Get(VkDeviceSize byte_size) { return byte_size; }
+};
+template <typename T>
+struct BufferRangeByteSize<Array<T>> {
+    static VkDeviceSize Get(VkDeviceSize count) { return count * sizeof(T); }
+};
+template <typename T>
+struct BufferRangeByteSize<GpuUnboundArray<T>> {
+    static VkDeviceSize Get(VkDeviceSize count) { return T::GetStructSize() + count * T::UnboundArrayTypeByteSize(); }
+};
+
+template <typename T>
+struct BufferRangePtrType {
+    using Type = T;
+};
+template <typename T>
+struct BufferRangePtrType<Array<T>> {
+    using Type = T;
+};
+template <typename T>
+struct BufferRangePtrType<GpuUnboundArray<T>> {
+    using Type = T;
+};
+
+}  // namespace internal
+template <typename T>
 struct BufferRange {
+    using PtrType = typename internal::BufferRangePtrType<T>::Type;
+
     VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceSize offset = 0;
-    VkDeviceSize size = 0;
-    void *offset_mapped_ptr = nullptr;
-    VkDeviceAddress offset_address = 0;
+    VkDeviceSize offset = 0;  // #ARNO_TODO rename to "byte_offset"
+    VkDeviceSize size = 0;    // #ARNO_TODO rename to "byte_size"
+    PtrType* offset_mapped_ptr = nullptr;      // #ARNO_TODO rename to "mapped_ptr"
+    VkDeviceAddress offset_address = 0;        // #ARNO_TODO rename to "device_address". Or hide?
     VmaAllocation vma_alloc = VK_NULL_HANDLE;  // Todo: get rid of this once host cached allocation are removed
 
     bool Valid() const { return buffer != VK_NULL_HANDLE; }
     VkDescriptorBufferInfo GetDescriptorBufferInfo() const { return {buffer, offset, size}; }
-    void Clear() const;
+    void Clear() const {
+        // Caller is in charge of calling Flush/Invalidate as needed
+        assert(offset_mapped_ptr);
+        memset(offset_mapped_ptr, 0, static_cast<size_t>(size));
+    }
+
+    // #ARNO_TODO Right now CPU pointers and GPU pointers can be conflated, this is really bad
+    GpuPointer<PtrType> DeviceAddress() const { return GpuPointer<PtrType>{offset_address}; }
 };
 
-void CmdSynchronizedCopyBufferRange(VkCommandBuffer cb, const vko::BufferRange& dst, const vko::BufferRange& src);
+namespace internal {
+void CmdSynchronizedCopyBufferRange(VkCommandBuffer cb, const vko::BufferRange<uint8_t>& dst, const vko::BufferRange<uint8_t>& src);
+}
+
+template <typename T>
+void CmdSynchronizedCopyBufferRange(VkCommandBuffer cb, const vko::BufferRange<T>& dst, const vko::BufferRange<T>& src) {
+    const vko::BufferRange<uint8_t> byte_dst = vvl_bit_cast<vko::BufferRange<uint8_t>>(dst);
+    const vko::BufferRange<uint8_t> byte_src = vvl_bit_cast<vko::BufferRange<uint8_t>>(src);
+    internal::CmdSynchronizedCopyBufferRange(cb, byte_dst, byte_src);
+}
 
 // Register/Create and register GPU resources, all to be destroyed upon a call to DestroyResources
 class GpuResourcesManager {
@@ -109,17 +177,54 @@ class GpuResourcesManager {
 
     VkDescriptorSet GetManagedDescriptorSet(VkDescriptorSetLayout desc_set_layout);
 
-    vko::BufferRange GetHostCoherentBufferRange(VkDeviceSize size);
+    template <typename T>
+    vko::BufferRange<T> GetHostCoherentBufferRange(VkDeviceSize array_count = 0) {
+        vko::BufferRange<uint8_t> range = InternalGetHostCoherentBufferRange(internal::BufferRangeByteSize<T>::Get(array_count));
+        return vvl_bit_cast<BufferRange<T>>(range);
+    }
     // WARNING: When returning a range, make sure the GPU cannot happen to use it anymore
-    void ReturnHostCoherentBufferRange(const vko::BufferRange& buffer_range);
-    vko::BufferRange GetHostCachedBufferRange(VkDeviceSize size);
-    void FlushAllocation(const vko::BufferRange &buffer_range);
-    void InvalidateAllocation(const vko::BufferRange &buffer_range);
-    vko::BufferRange GetDeviceLocalBufferRange(VkDeviceSize size);
+    template <typename T>
+    void ReturnHostCoherentBufferRange(const vko::BufferRange<T>& buffer_range) {
+        InternalReturnHostCoherentBufferRange(vvl_bit_cast<vko::BufferRange<uint8_t>>(buffer_range));
+    }
+
+    template <typename T>
+    vko::BufferRange<T> GetHostCachedBufferRange(VkDeviceSize array_count = 0) {
+        vko::BufferRange<uint8_t> range = InternalGetHostCachedBufferRange(internal::BufferRangeByteSize<T>::Get(array_count));
+        return vvl_bit_cast<BufferRange<T>>(range);
+    }
+    template <typename T>
+    void FlushAllocation(const vko::BufferRange<T>& buffer_range) {
+        InternalFlushAllocation(vvl_bit_cast<vko::BufferRange<uint8_t>>(buffer_range));
+    }
+    template <typename T>
+    void InvalidateAllocation(const vko::BufferRange<T>& buffer_range) {
+        InternalInvalidateAllocation(vvl_bit_cast<vko::BufferRange<uint8_t>>(buffer_range));
+    }
+
+    template <typename T>
+    vko::BufferRange<T> GetDeviceLocalBufferRange(VkDeviceSize array_count = 0) {
+        vko::BufferRange<uint8_t> range = InternalGetDeviceLocalBufferRange(internal::BufferRangeByteSize<T>::Get(array_count));
+        return vvl_bit_cast<BufferRange<T>>(range);
+    }
     // WARNING: When returning a range, make sure the GPU cannot happen to use it anymore
-    void ReturnDeviceLocalBufferRange(const vko::BufferRange &buffer_range);
-    vko::BufferRange GetDeviceLocalIndirectBufferRange(VkDeviceSize size);
-    vko::BufferRange GetStagingBufferRange(VkDeviceSize size);
+    template <typename T>
+    void ReturnDeviceLocalBufferRange(const vko::BufferRange<T>& buffer_range) {
+        InternalReturnDeviceLocalBufferRange(vvl_bit_cast<vko::BufferRange<uint8_t>>(buffer_range));
+    }
+
+    template <typename T>
+    vko::BufferRange<T> GetDeviceLocalIndirectBufferRange(VkDeviceSize array_count = 0) {
+        vko::BufferRange<uint8_t> range =
+            InternalGetDeviceLocalIndirectBufferRange(internal::BufferRangeByteSize<T>::Get(array_count));
+        return vvl_bit_cast<BufferRange<T>>(range);
+    }
+
+    template <typename T>
+    vko::BufferRange<T> GetStagingBufferRange(VkDeviceSize array_count = 0) {
+        vko::BufferRange<uint8_t> range = InternalGetStagingBufferRange(internal::BufferRangeByteSize<T>::Get(array_count));
+        return vvl_bit_cast<BufferRange<T>>(range);
+    }
 
     void ReturnResources();
     void DestroyResources();
@@ -143,10 +248,10 @@ class GpuResourcesManager {
       public:
         BufferCache(bool thread_safe) : thread_safe_(thread_safe) {}
         void Create(VkBufferUsageFlags buffer_usage_flags, const VmaAllocationCreateInfo allocation_ci);
-        vko::BufferRange GetBufferRange(Validator &gpuav, VkDeviceSize byte_size, VkDeviceSize alignment,
-                                        VkDeviceSize min_buffer_block_byte_size = 0);
+        vko::BufferRange<uint8_t> GetBufferRange(Validator& gpuav, VkDeviceSize byte_size, VkDeviceSize alignment,
+                                                 VkDeviceSize min_buffer_block_byte_size = 0);
         ~BufferCache();
-        void ReturnBufferRange(const vko::BufferRange &buffer_range);
+        void ReturnBufferRange(const vko::BufferRange<uint8_t>& buffer_range);
         void ReturnBuffers();
         void DestroyBuffers();
 
@@ -202,6 +307,16 @@ class GpuResourcesManager {
             staging.DestroyBuffers();
         }
     } buffer_caches_;
+
+    vko::BufferRange<uint8_t> InternalGetHostCoherentBufferRange(VkDeviceSize size);
+    void InternalReturnHostCoherentBufferRange(const vko::BufferRange<uint8_t>& buffer_range);
+    vko::BufferRange<uint8_t> InternalGetHostCachedBufferRange(VkDeviceSize size);
+    void InternalFlushAllocation(const vko::BufferRange<uint8_t>& buffer_range);
+    void InternalInvalidateAllocation(const vko::BufferRange<uint8_t>& buffer_range);
+    vko::BufferRange<uint8_t> InternalGetDeviceLocalBufferRange(VkDeviceSize size);
+    void InternalReturnDeviceLocalBufferRange(const vko::BufferRange<uint8_t>& buffer_range);
+    vko::BufferRange<uint8_t> InternalGetDeviceLocalIndirectBufferRange(VkDeviceSize size);
+    vko::BufferRange<uint8_t> InternalGetStagingBufferRange(VkDeviceSize size);
 };
 
 // A GpuResourcesManager is needed per queue submission.
@@ -227,15 +342,15 @@ class StagingBuffer {
     StagingBuffer(GpuResourcesManager &gpu_resources_manager, VkDeviceSize size, VkCommandBuffer cb);
     void CmdCopyDeviceToHost(VkCommandBuffer cb) const;
     void CmdCopyHostToDevice(VkCommandBuffer cb) const;
-    const BufferRange &GetBufferRange() const { return device_buffer_range; }
+    const BufferRange<uint8_t>& GetBufferRange() const { return device_buffer_range; }
     void *GetHostBufferPtr() {
         gpu_resources_manager.InvalidateAllocation(host_buffer_range);
         return host_buffer_range.offset_mapped_ptr;
     }
 
   private:
-    BufferRange host_buffer_range = {};
-    BufferRange device_buffer_range = {};
+    BufferRange<uint8_t> host_buffer_range = {};
+    BufferRange<uint8_t> device_buffer_range = {};
     GpuResourcesManager &gpu_resources_manager;
     VkMemoryPropertyFlags device_buffer_mem_prop_flags = {};
 };
