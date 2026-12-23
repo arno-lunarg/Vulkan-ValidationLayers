@@ -138,6 +138,9 @@ extern const uint32_t setup_descriptor_encoding_update_comp[];
 extern const uint32_t validation_cmd_blas_slang_size;
 extern const uint32_t validation_cmd_blas_slang[];
 
+extern const uint32_t validation_cmd_buffer_access_comp_size;
+extern const uint32_t validation_cmd_buffer_access_comp[];
+
 extern const uint32_t validation_cmd_copy_buffer_to_image_comp_size;
 extern const uint32_t validation_cmd_copy_buffer_to_image_comp[];
 

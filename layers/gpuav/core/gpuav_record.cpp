@@ -30,6 +30,7 @@
 #include "gpuav/shaders/gpuav_error_header.h"
 #include "gpuav/shaders/gpuav_shaders_constants.h"
 #include "gpuav/syncval/gpuav_syncval.h"
+#include "gpuav/validation_cmd/gpuav_buffer_access.h"
 #include "gpuav/validation_cmd/gpuav_copy_buffer_to_image.h"
 #include "gpuav/validation_cmd/gpuav_copy_memory_indirect.h"
 #include "gpuav/validation_cmd/gpuav_dispatch.h"
@@ -152,6 +153,12 @@ void Validator::PreCallRecordCreateBuffer(VkDevice device, const VkBufferCreateI
         extra_usage |= VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT;
     }
 
+    // CLAUDE_COMMENT The buffer access validation shader reads those buffers through their address
+    if (gpuav_settings.shader_instrumentation.descriptor_checks && (in_usage & kShaderReadableBufferUsages) &&
+        !(pCreateInfo->flags & (VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_PROTECTED_BIT))) {
+        extra_usage |= VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT;
+    }
+
     // Ray tracing acceleration structure instance buffers also need the storage buffer usage as
     // acceleration structure build validation will find and replace invalid acceleration structure
     // handles inside of a compute shader.
@@ -207,7 +214,8 @@ void Validator::PostCallRecordCreateBuffer(VkDevice device, const VkBufferCreate
 void Validator::PreCallRecordAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* pAllocateInfo,
                                             const VkAllocationCallbacks* pAllocator, VkDeviceMemory* pMemory,
                                             const RecordObject& record_obj, chassis::AllocateMemory& chassis_state) {
-    if (!enabled_features.descriptorHeap) {
+    // CLAUDE_COMMENT Same conditions as in PreCallRecordCreateBuffer
+    if (!enabled_features.descriptorHeap && !gpuav_settings.shader_instrumentation.descriptor_checks) {
         return;
     }
 
@@ -273,6 +281,7 @@ void Validator::PreCallRecordBeginCommandBuffer(VkCommandBuffer commandBuffer, c
     RegisterSanitizer(*this, gpuav_cb_state);
     RegisterExpectAssume(*this, gpuav_cb_state);
     RegisterTraceRayValidation(*this, gpuav_cb_state);
+    valcmd::RegisterBufferAccessValidation(*this, gpuav_cb_state);
     debug_printf::RegisterDebugPrintf(*this, gpuav_cb_state);
 }
 
@@ -414,7 +423,41 @@ void Validator::PreCallRecordDestroyDevice(VkDevice device, const VkAllocationCa
 // Common logic before any draw/dispatch/traceRays
 void Validator::PreCallActionCommand(Validator& gpuav, CommandBufferSubState& cb_state, const LastBound& last_bound,
                                      const Location& loc) {
+    PreCallActionCommand(gpuav, cb_state, last_bound, loc, valcmd::ActionCommandInfo{});
+}
+
+void Validator::PreCallActionCommand(Validator& gpuav, CommandBufferSubState& cb_state, const LastBound& last_bound,
+                                     const Location& loc, const valcmd::ActionCommandInfo& command) {
+    // CLAUDE_COMMENT Has to be right before setting up instrumentation, as both use the same error logger
+    valcmd::BufferAccess(gpuav, loc, cb_state, last_bound, command);
     PreCallSetupShaderInstrumentationResources(gpuav, cb_state, last_bound, loc);
+}
+
+void Validator::PreCallRecordCmdBeginRenderPass(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo* pRenderPassBegin,
+                                                VkSubpassContents contents, const RecordObject& record_obj) {
+    auto cb_state = GetWrite<vvl::CommandBuffer>(commandBuffer);
+    valcmd::BufferAccessBeginRenderPass(*this, record_obj.location, SubState(*cb_state), 0);
+}
+
+void Validator::PreCallRecordCmdBeginRenderPass2(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo* pRenderPassBegin,
+                                                 const VkSubpassBeginInfo* pSubpassBeginInfo, const RecordObject& record_obj) {
+    PreCallRecordCmdBeginRenderPass(commandBuffer, pRenderPassBegin, pSubpassBeginInfo->contents, record_obj);
+}
+
+void Validator::PreCallRecordCmdBeginRenderPass2KHR(VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo* pRenderPassBegin,
+                                                    const VkSubpassBeginInfo* pSubpassBeginInfo, const RecordObject& record_obj) {
+    PreCallRecordCmdBeginRenderPass2(commandBuffer, pRenderPassBegin, pSubpassBeginInfo, record_obj);
+}
+
+void Validator::PreCallRecordCmdBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo* pRenderingInfo,
+                                               const RecordObject& record_obj) {
+    auto cb_state = GetWrite<vvl::CommandBuffer>(commandBuffer);
+    valcmd::BufferAccessBeginRenderPass(*this, record_obj.location, SubState(*cb_state), pRenderingInfo->flags);
+}
+
+void Validator::PreCallRecordCmdBeginRenderingKHR(VkCommandBuffer commandBuffer, const VkRenderingInfo* pRenderingInfo,
+                                                  const RecordObject& record_obj) {
+    PreCallRecordCmdBeginRendering(commandBuffer, pRenderingInfo, record_obj);
 }
 
 void Validator::PreCallRecordCmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount,
@@ -424,7 +467,8 @@ void Validator::PreCallRecordCmdDraw(VkCommandBuffer commandBuffer, uint32_t ver
     auto& sub_state = SubState(*cb_state);
 
     const LastBound& last_bound = cb_state->GetLastBoundGraphics();
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         {valcmd::ActionCommandType::Draw, {vertexCount, instanceCount, 1}, {firstVertex, firstInstance, 0}});
 }
 
 void Validator::PreCallRecordCmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
@@ -434,7 +478,8 @@ void Validator::PreCallRecordCmdDrawMultiEXT(VkCommandBuffer commandBuffer, uint
 
     auto& sub_state = SubState(*cb_state);
     const LastBound& last_bound = cb_state->GetLastBoundGraphics();
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         valcmd::MultiDrawCommand(sub_state, drawCount, pVertexInfo, stride, instanceCount, firstInstance));
 }
 
 void Validator::PreCallRecordCmdDrawIndexed(VkCommandBuffer commandBuffer, uint32_t indexCount, uint32_t instanceCount,
@@ -444,7 +489,10 @@ void Validator::PreCallRecordCmdDrawIndexed(VkCommandBuffer commandBuffer, uint3
 
     auto& sub_state = SubState(*cb_state);
     const LastBound& last_bound = cb_state->GetLastBoundGraphics();
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         {valcmd::ActionCommandType::DrawIndexed,
+                          {indexCount, instanceCount, 1},
+                          {firstIndex, firstInstance, uint32_t(vertexOffset)}});
 }
 
 void Validator::PreCallRecordCmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer, uint32_t drawCount,
@@ -455,7 +503,9 @@ void Validator::PreCallRecordCmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffe
 
     auto& sub_state = SubState(*cb_state);
     const LastBound& last_bound = cb_state->GetLastBoundGraphics();
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(
+        *this, sub_state, last_bound, record_obj.location,
+        valcmd::MultiDrawIndexedCommand(sub_state, drawCount, pIndexInfo, stride, instanceCount, firstInstance, pVertexOffset));
 }
 
 void Validator::PreCallRecordCmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t count,
@@ -472,7 +522,8 @@ void Validator::PreCallRecordCmdDrawIndirect(VkCommandBuffer commandBuffer, VkBu
     const LastBound& last_bound = cb_state->GetLastBoundGraphics();
     valcmd::FirstInstance<VkDrawIndirectCommand>(*this, sub_state, record_obj.location, last_bound, buffer, offset, count, stride,
                                                  VK_NULL_HANDLE, 0);
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         valcmd::IndirectCommand(*this, valcmd::ActionCommandType::Draw, buffer, offset, count, stride));
 }
 
 void Validator::PreCallRecordCmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset,
@@ -487,7 +538,8 @@ void Validator::PreCallRecordCmdDrawIndexedIndirect(VkCommandBuffer commandBuffe
 
     valcmd::FirstInstance<VkDrawIndexedIndirectCommand>(*this, sub_state, record_obj.location, last_bound, buffer, offset, count,
                                                         stride, VK_NULL_HANDLE, 0);
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         valcmd::IndirectCommand(*this, valcmd::ActionCommandType::DrawIndexed, buffer, offset, count, stride));
 }
 
 void Validator::PreCallRecordCmdDrawIndirectCountKHR(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset,
@@ -519,7 +571,13 @@ void Validator::PreCallRecordCmdDrawIndirectCount(VkCommandBuffer commandBuffer,
     valcmd::FirstInstance<VkDrawIndirectCommand>(*this, sub_state, record_obj.location, last_bound, buffer, offset, maxDrawCount,
                                                  stride, countBuffer, countBufferOffset);
     syncval::DrawCountBuffer(*this, sub_state, countBuffer, countBufferOffset);
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    // CLAUDE_COMMENT vkCmdDrawIndexedIndirectCount2KHR is also handled by this function
+    const auto command_type = record_obj.location.function == vvl::Func::vkCmdDrawIndexedIndirectCount2KHR
+                                  ? valcmd::ActionCommandType::DrawIndexed
+                                  : valcmd::ActionCommandType::Draw;
+    PreCallActionCommand(
+        *this, sub_state, last_bound, record_obj.location,
+        valcmd::IndirectCommand(*this, command_type, buffer, offset, maxDrawCount, stride, countBuffer, countBufferOffset));
 }
 
 void Validator::PreCallRecordCmdDrawIndirect2KHR(VkCommandBuffer commandBuffer, const VkDrawIndirect2InfoKHR* pInfo,
@@ -541,7 +599,8 @@ void Validator::PreCallRecordCmdDrawIndirect2KHR(VkCommandBuffer commandBuffer, 
     const LastBound& last_bound = cb_state->GetLastBoundGraphics();
     valcmd::FirstInstance<VkDrawIndirectCommand>(*this, sub_state, record_obj.location, last_bound, buffer, offset, draw_count,
                                                  stride, VK_NULL_HANDLE, 0);
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         valcmd::IndirectCommand(*this, valcmd::ActionCommandType::Draw, buffer, offset, draw_count, stride));
     return;
 }
 
@@ -568,7 +627,9 @@ void Validator::PreCallRecordCmdDrawIndexedIndirect2KHR(VkCommandBuffer commandB
 
     valcmd::FirstInstance<VkDrawIndexedIndirectCommand>(*this, sub_state, record_obj.location, last_bound, buffer, offset,
                                                         draw_count, stride, VK_NULL_HANDLE, 0);
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(
+        *this, sub_state, last_bound, record_obj.location,
+        valcmd::IndirectCommand(*this, valcmd::ActionCommandType::DrawIndexed, buffer, offset, draw_count, stride));
     return;
 }
 
@@ -689,7 +750,9 @@ void Validator::PreCallRecordCmdDrawIndexedIndirectCount(VkCommandBuffer command
                                            "VUID-VkDrawIndexedIndirectCommand-robustBufferAccess2-08798");
     syncval::DrawCountBuffer(*this, sub_state, countBuffer, countBufferOffset);
 
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         valcmd::IndirectCommand(*this, valcmd::ActionCommandType::DrawIndexed, buffer, offset, maxDrawCount,
+                                                 stride, countBuffer, countBufferOffset));
 }
 
 void Validator::PreCallRecordCmdDrawMeshTasksNV(VkCommandBuffer commandBuffer, uint32_t taskCount, uint32_t firstTask,
@@ -737,7 +800,8 @@ void Validator::PreCallRecordCmdDrawMeshTasksEXT(VkCommandBuffer commandBuffer, 
 
     auto& sub_state = SubState(*cb_state);
     const LastBound& last_bound = cb_state->GetLastBoundGraphics();
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         {valcmd::ActionCommandType::Dispatch, {groupCountX, groupCountY, groupCountZ}});
 }
 
 void Validator::PreCallRecordCmdDrawMeshTasksIndirectEXT(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset,
@@ -748,7 +812,8 @@ void Validator::PreCallRecordCmdDrawMeshTasksIndirectEXT(VkCommandBuffer command
     const LastBound& last_bound = cb_state->GetLastBoundGraphics();
     valcmd::DrawMeshIndirect(*this, sub_state, record_obj.location, last_bound, buffer, offset, stride, VK_NULL_HANDLE, 0,
                              drawCount);
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         valcmd::IndirectCommand(*this, valcmd::ActionCommandType::Dispatch, buffer, offset, drawCount, stride));
 }
 
 void Validator::PreCallRecordCmdDrawMeshTasksIndirectCountEXT(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset,
@@ -775,7 +840,9 @@ void Validator::PreCallRecordCmdDrawMeshTasksIndirectCountEXT(VkCommandBuffer co
                         sizeof(VkDrawMeshTasksIndirectCommandEXT), vvl::Struct::VkDrawMeshTasksIndirectCommandEXT, stride,
                         countBuffer, countBufferOffset, count_vuid);
     syncval::DrawCountBuffer(*this, sub_state, countBuffer, countBufferOffset);
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         valcmd::IndirectCommand(*this, valcmd::ActionCommandType::Dispatch, buffer, offset, maxDrawCount, stride,
+                                                 countBuffer, countBufferOffset));
 }
 
 void Validator::PreCallRecordCmdDispatch(VkCommandBuffer commandBuffer, uint32_t x, uint32_t y, uint32_t z,
@@ -784,7 +851,7 @@ void Validator::PreCallRecordCmdDispatch(VkCommandBuffer commandBuffer, uint32_t
 
     auto& sub_state = SubState(*cb_state);
     const LastBound& last_bound = cb_state->GetLastBoundCompute();
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location, {valcmd::ActionCommandType::Dispatch, {x, y, z}});
 }
 
 void Validator::PreCallRecordCmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset,
@@ -794,7 +861,8 @@ void Validator::PreCallRecordCmdDispatchIndirect(VkCommandBuffer commandBuffer, 
     auto& sub_state = SubState(*cb_state);
     const LastBound& last_bound = cb_state->GetLastBoundCompute();
     valcmd::DispatchIndirect(*this, record_obj.location, sub_state, last_bound, buffer, offset);
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         valcmd::IndirectCommand(*this, valcmd::ActionCommandType::Dispatch, buffer, offset, 1, 0));
 }
 
 void Validator::PreCallRecordCmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer, const VkDispatchIndirect2InfoKHR* pInfo,
@@ -812,7 +880,8 @@ void Validator::PreCallRecordCmdDispatchIndirect2KHR(VkCommandBuffer commandBuff
     const VkBuffer buffer = buffer_states[0]->VkHandle();
     const VkDeviceSize offset = pInfo->addressRange.address - buffer_states[0]->deviceAddress;
     valcmd::DispatchIndirect(*this, record_obj.location, sub_state, last_bound, buffer, offset);
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location,
+                         valcmd::IndirectCommand(*this, valcmd::ActionCommandType::Dispatch, buffer, offset, 1, 0));
 }
 
 void Validator::PreCallRecordCmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX, uint32_t baseGroupY,
@@ -822,7 +891,9 @@ void Validator::PreCallRecordCmdDispatchBase(VkCommandBuffer commandBuffer, uint
 
     auto& sub_state = SubState(*cb_state);
     const LastBound& last_bound = cb_state->GetLastBoundCompute();
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    PreCallActionCommand(
+        *this, sub_state, last_bound, record_obj.location,
+        {valcmd::ActionCommandType::Dispatch, {groupCountX, groupCountY, groupCountZ}, {baseGroupX, baseGroupY, baseGroupZ}});
 }
 
 void Validator::PreCallRecordCmdDispatchBaseKHR(VkCommandBuffer commandBuffer, uint32_t baseGroupX, uint32_t baseGroupY,
@@ -949,7 +1020,11 @@ void Validator::PreCallRecordCmdExecuteGeneratedCommandsEXT(VkCommandBuffer comm
     const VkPipelineBindPoint bind_point = ConvertStageToBindPoint(pGeneratedCommandsInfo->shaderStages);
     const vvl::BindPoint vvl_bind_point = ConvertToVvlBindPoint(bind_point);
     const LastBound& last_bound = cb_state->lastBound[vvl_bind_point];
-    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location);
+    // CLAUDE_COMMENT Indirect execution sets can replace the bound shaders, in that case there is nothing to validate
+    valcmd::ActionCommandInfo command;
+    command.draw_count = pGeneratedCommandsInfo->indirectExecutionSet == VK_NULL_HANDLE ? 1 : 0;
+    command.are_push_constants_known = false;
+    PreCallActionCommand(*this, sub_state, last_bound, record_obj.location, command);
 };
 
 void Validator::PreCallRecordCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkImage dstImage,

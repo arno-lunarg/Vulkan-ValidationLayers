@@ -58,6 +58,9 @@ const int kStageId_Shift = 27;
 const int kStageId_Mask = 0x1F << kStageId_Shift;  // 32 slot
 const int kInstructionId_Mask = 0x7FFFFFF;
 
+// CLAUDE_COMMENT GpuAvRecordHeader::stage_info_2 value, when error was not found from the shader invocation itself
+const uint kStageInfo_UnknownInvocation = 0xFFFFFFFFu;
+
 // ErrorRecord::action_id_error_logger_id
 // ---
 // This dword is split up as

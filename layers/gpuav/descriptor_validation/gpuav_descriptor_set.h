@@ -27,6 +27,7 @@
 #include "containers/limits.h"
 
 namespace gpuav {
+class CommandBufferSubState;
 class Validator;
 
 // Information about how each descriptor was accessed
@@ -47,6 +48,8 @@ class DescriptorSetSubState : public vvl::DescriptorSetSubState {
     void PerformPushDescriptorsUpdate(vvl::CommandBuffer& cb, uint32_t write_count,
                                       const VkWriteDescriptorSet* write_descs) override;
     vko::GpuPointer<shader::DescriptorEncodings> GetDescriptorEncodingsAddress(Validator& gpuav);
+    // CLAUDE_COMMENT Push descriptors can be updated between two draws, this copy stays valid for the current one
+    vko::GpuPointer<shader::DescriptorEncodings> CopyDescriptorEncodings(CommandBufferSubState& cb) const;
 
     const std::vector<gpuav::spirv::BindingLayout> &GetBindingLayouts() const { return binding_layouts_; }
     // Uses the allocated count of a variable count binding, not the layout's

@@ -1,0 +1,425 @@
+// Copyright (c) 2026 The Khronos Group Inc.
+// Copyright (c) 2026 Valve Corporation
+// Copyright (c) 2026 LunarG, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#version 450
+#extension GL_GOOGLE_include_directive : enable
+
+#include "gpuav/shaders/validation_cmd/buffer_access.h"
+
+layout(push_constant, scalar)
+uniform PushConstants {
+    BufferAccessPushData pc;
+};
+
+// CLAUDE_COMMENT Application buffers can be only 4 bytes aligned
+layout(buffer_reference, buffer_reference_align = 4, scalar) readonly buffer Dword {
+    uint value;
+};
+
+// CLAUDE_COMMENT Job executed by this thread
+uint job_index;
+#define job pc.header.jobs.jobs[job_index]
+
+uint registers[kBufferAccess_MaxRegisters];
+uint built_ins[kBufferAccess_BuiltInCount];
+
+uvec2 AddOffset(uvec2 address, uint offset) {
+    uint carry;
+    const uint low = uaddCarry(address.x, offset, carry);
+    return uvec2(low, address.y + carry);
+}
+
+uint LoadDword(uvec2 address, uint offset) { return Dword(AddOffset(address, offset)).value; }
+
+uint SaturatedMultiply(uint a, uint b) {
+    uint high;
+    uint low;
+    umulExtended(a, b, high, low);
+    return high != 0 ? 0xFFFFFFFFu : low;
+}
+
+// CLAUDE_COMMENT Parameters of one draw/dispatch
+struct Command {
+    uvec3 counts;
+    uvec3 firsts;
+};
+
+Command GetCommand(uint draw_i) {
+    Command command = Command(job.counts, job.firsts);
+    if (job.indirect_address == uvec2(0)) {
+        return command;
+    }
+
+    const uvec2 address = AddOffset(job.indirect_address, draw_i * job.indirect_stride);
+    if (job.command == kBufferAccessCommand_Dispatch) {
+        // CLAUDE_COMMENT VkDispatchIndirectCommand, VkDrawMeshTasksIndirectCommandEXT
+        command.counts = uvec3(LoadDword(address, 0), LoadDword(address, 4), LoadDword(address, 8));
+    } else if (job.command == kBufferAccessCommand_Draw) {
+        // CLAUDE_COMMENT VkDrawIndirectCommand
+        command.counts = uvec3(LoadDword(address, 0), LoadDword(address, 4), 1);
+        command.firsts = uvec3(LoadDword(address, 8), LoadDword(address, 12), 0);
+    } else {
+        // CLAUDE_COMMENT VkDrawIndexedIndirectCommand
+        command.counts = uvec3(LoadDword(address, 0), LoadDword(address, 4), 1);
+        command.firsts = uvec3(LoadDword(address, 8), LoadDword(address, 16), LoadDword(address, 12));
+    }
+    return command;
+}
+
+// CLAUDE_COMMENT Returns false if there is no such index in the index buffer
+bool GetVertexIndex(uint index_i, out uint index) {
+    index = 0;
+    if (index_i >= job.index_count) {
+        return false;
+    }
+    const uint byte_offset = index_i * job.index_byte_size;
+    const uint bit_count = job.index_byte_size * 8;
+    // CLAUDE_COMMENT Offset of an index buffer can be 1 or 2 bytes aligned
+    const uvec2 address = AddOffset(job.index_address, byte_offset);
+    const uint dword = Dword(uvec2(address.x & ~3u, address.y)).value;
+    index = bitfieldExtract(dword, int((address.x & 3u) * 8), int(bit_count));
+
+    // CLAUDE_COMMENT Primitive restart
+    return index != bitfieldExtract(~0u, 0, int(bit_count));
+}
+
+// CLAUDE_COMMENT
+// Set built ins of a shader invocation, invocations are ordered by draw, then instance/workgroup, then vertex/local invocation.
+// Returns false if there is no such invocation.
+bool SetInvocation(uint invocation) {
+    for (uint i = 0; i < kBufferAccess_BuiltInCount; ++i) {
+        built_ins[i] = 0;
+    }
+    if (job.command == kBufferAccessCommand_Unknown) {
+        return invocation == 0;
+    }
+
+    uint draw_count = job.draw_count;
+    if (job.count_address != uvec2(0)) {
+        draw_count = min(draw_count, LoadDword(job.count_address, 0));
+    }
+
+    const uint workgroup_size = job.local_size.x * job.local_size.y * job.local_size.z;
+    for (uint draw_i = 0; draw_i < draw_count; ++draw_i) {
+        const Command command = GetCommand(draw_i);
+        const bool is_dispatch = job.command == kBufferAccessCommand_Dispatch;
+        const uint invocations_count = SaturatedMultiply(SaturatedMultiply(command.counts.x, command.counts.y),
+                                                         SaturatedMultiply(command.counts.z, is_dispatch ? workgroup_size : 1));
+        if (invocation >= invocations_count) {
+            invocation -= invocations_count;
+            continue;
+        }
+
+        built_ins[kBufferAccessBuiltIn_DrawIndex] = draw_i;
+        if (is_dispatch) {
+            const uint workgroup = invocation / workgroup_size;
+            const uint local_index = invocation % workgroup_size;
+            const uvec3 workgroup_id =
+                command.firsts + uvec3(workgroup % command.counts.x, (workgroup / command.counts.x) % command.counts.y,
+                                       workgroup / (command.counts.x * command.counts.y));
+            const uvec3 local_id =
+                uvec3(local_index % job.local_size.x, (local_index / job.local_size.x) % job.local_size.y,
+                      local_index / (job.local_size.x * job.local_size.y));
+            for (uint i = 0; i < 3; ++i) {
+                built_ins[kBufferAccessBuiltIn_GlobalInvocationId + i] = workgroup_id[i] * job.local_size[i] + local_id[i];
+                built_ins[kBufferAccessBuiltIn_LocalInvocationId + i] = local_id[i];
+                built_ins[kBufferAccessBuiltIn_WorkgroupId + i] = workgroup_id[i];
+                built_ins[kBufferAccessBuiltIn_NumWorkgroups + i] = command.counts[i];
+            }
+            built_ins[kBufferAccessBuiltIn_LocalInvocationIndex] = local_index;
+            return true;
+        }
+
+        uint vertex_index = command.firsts.x + invocation % command.counts.x;
+        uint base_vertex = command.firsts.x;
+        if (job.command == kBufferAccessCommand_DrawIndexed) {
+            uint index;
+            if (!GetVertexIndex(vertex_index, index) && job.per_invocation != 0) {
+                return false;
+            }
+            base_vertex = command.firsts.z;
+            vertex_index = index + base_vertex;
+        }
+        built_ins[kBufferAccessBuiltIn_VertexIndex] = vertex_index;
+        built_ins[kBufferAccessBuiltIn_InstanceIndex] = command.firsts.y + invocation / command.counts.x;
+        built_ins[kBufferAccessBuiltIn_BaseVertex] = base_vertex;
+        built_ins[kBufferAccessBuiltIn_BaseInstance] = command.firsts.y;
+        return true;
+    }
+    return false;
+}
+
+// CLAUDE_COMMENT GpuAvRecordHeader::stage_info_0/1/2
+uvec3 GetStageInfo() {
+    if (job.fixed_invocation_count != 0 || job.command == kBufferAccessCommand_Unknown) {
+        return uvec3(0, 0, kStageInfo_UnknownInvocation);
+    } else if (job.execution_model == kExecutionModel_Vertex) {
+        return uvec3(built_ins[kBufferAccessBuiltIn_VertexIndex], built_ins[kBufferAccessBuiltIn_InstanceIndex], 0);
+    }
+    return uvec3(built_ins[kBufferAccessBuiltIn_GlobalInvocationId], built_ins[kBufferAccessBuiltIn_GlobalInvocationId + 1],
+                 built_ins[kBufferAccessBuiltIn_GlobalInvocationId + 2]);
+}
+
+void ReportError(uint inst_position, uint desc_set, uint global_descriptor_index, uint byte_offset, uint resource_size) {
+    // CLAUDE_COMMENT The application command must not run
+    job.command_gates.data[job.error_logger_index] = 1;
+
+    // CLAUDE_COMMENT If invocations all do the same accesses, only one of them was looked at. Report the error for all of them.
+    uint invocations_count = 1;
+    if (job.per_invocation == 0) {
+        invocations_count = job.fixed_invocation_count != 0 ? job.fixed_invocation_count : kMaxErrorsPerCmd;
+    }
+
+    for (uint i = 0; i < min(invocations_count, kMaxErrorsPerCmd); ++i) {
+        if (i > 0 && job.fixed_invocation_count == 0 && !SetInvocation(i)) {
+            return;
+        }
+        if (atomicAdd(job.cmd_errors_counts.data[job.error_logger_index], 1) >= kMaxErrorsPerCmd) {
+            return;
+        }
+        const uint record_i = atomicAdd(job.error_buffer.data[kBufferAccess_ErrorBufferWrittenCount], 1);
+        if (record_i >= kErrorRecordCounts) {
+            return;
+        }
+
+        // CLAUDE_COMMENT ErrorRecord
+        const uint record = kBufferAccess_ErrorBufferRecords + record_i * kBufferAccess_ErrorRecordDwords;
+        const uvec3 stage_info = GetStageInfo();
+        job.error_buffer.data[record + 0] =
+            job.shader_id | (kErrorGroup_InstDescriptorClass << kErrorGroup_Shift) |
+            (kErrorSubCode_DescriptorClass_GeneralBufferBounds << kErrorSubCode_Shift);
+        job.error_buffer.data[record + 1] = inst_position | (job.execution_model << kStageId_Shift);
+        job.error_buffer.data[record + 2] = stage_info.x;
+        job.error_buffer.data[record + 3] = stage_info.y;
+        job.error_buffer.data[record + 4] = stage_info.z;
+        job.error_buffer.data[record + 5] = (job.action_index << kActionId_Shift) | job.error_logger_index;
+        job.error_buffer.data[record + 6] = (desc_set << kInst_DescriptorIndexing_SetShift) | global_descriptor_index;
+        job.error_buffer.data[record + 7] = byte_offset;
+        job.error_buffer.data[record + 8] = resource_size;
+    }
+}
+
+// CLAUDE_COMMENT
+// Returns false if there is no valid buffer descriptor. Those errors are detected when instrumenting descriptor indexing.
+bool GetDescriptor(uvec4 binding_info, uint desc_index, out DescriptorEncoding encoding) {
+    const uint desc_set = binding_info.x & kBufferAccess_SetMask;
+    uint desc_count = binding_info.z;
+    if ((binding_info.x & kBufferAccess_FlagVariableCount) != 0) {
+        desc_count = job.desc_sets.bound.variable_descriptor_counts[desc_set];
+    }
+    if (desc_index >= desc_count) {
+        return false;
+    }
+
+    DescriptorEncodings encodings = job.desc_sets.bound.descriptor_encodings[desc_set];
+    if (desc_set == job.push_desc_set) {
+        encodings = job.push_desc_encodings;
+    }
+    if (uvec2(encodings) == uvec2(0)) {
+        return false;
+    }
+
+    encoding = encodings.encodings[binding_info.y + desc_index];
+    const uint id = encoding.id & kNullDescriptor;
+    if (id == 0 || (encoding.id >> kDescBitShift) != kBufferDesc) {
+        return false;
+    }
+    if (id == kNullDescriptor) {
+        return true;
+    }
+    return (job.desc_sets.bound.descriptor_init_status.data[id / 32] & (1u << (id & 31))) != 0;
+}
+
+int SignedRemainder(int a, int b) {
+    // CLAUDE_COMMENT GLSL % is undefined with negative operands
+    const int remainder = int(uint(abs(a)) % uint(abs(b)));
+    return a < 0 ? -remainder : remainder;
+}
+
+uint Compute(uint opcode, uint a, uint b, uint c) {
+    const float fa = uintBitsToFloat(a);
+    const float fb = uintBitsToFloat(b);
+    switch (opcode) {
+        case kBufferAccessOp_Mov: return a;
+        case kBufferAccessOp_IAdd: return a + b;
+        case kBufferAccessOp_ISub: return a - b;
+        case kBufferAccessOp_IMul: return a * b;
+        case kBufferAccessOp_UDiv: return b == 0 ? 0 : a / b;
+        case kBufferAccessOp_SDiv: return b == 0 ? 0 : uint(int(a) / int(b));
+        case kBufferAccessOp_UMod: return b == 0 ? 0 : a % b;
+        case kBufferAccessOp_SRem: return b == 0 ? 0 : uint(SignedRemainder(int(a), int(b)));
+        case kBufferAccessOp_SMod: {
+            if (b == 0) {
+                return 0;
+            }
+            const int remainder = SignedRemainder(int(a), int(b));
+            const bool wrap = remainder != 0 && (remainder < 0) != (int(b) < 0);
+            return uint(wrap ? remainder + int(b) : remainder);
+        }
+        case kBufferAccessOp_ShiftLeft: return a << b;
+        case kBufferAccessOp_ShiftRight: return a >> b;
+        case kBufferAccessOp_ShiftRightArithmetic: return uint(int(a) >> b);
+        case kBufferAccessOp_And: return a & b;
+        case kBufferAccessOp_Or: return a | b;
+        case kBufferAccessOp_Xor: return a ^ b;
+        case kBufferAccessOp_Not: return ~a;
+        case kBufferAccessOp_IEqual: return uint(a == b);
+        case kBufferAccessOp_INotEqual: return uint(a != b);
+        case kBufferAccessOp_ULess: return uint(a < b);
+        case kBufferAccessOp_ULessEqual: return uint(a <= b);
+        case kBufferAccessOp_SLess: return uint(int(a) < int(b));
+        case kBufferAccessOp_SLessEqual: return uint(int(a) <= int(b));
+        case kBufferAccessOp_Select: return a != 0 ? b : c;
+        case kBufferAccessOp_UMin: return min(a, b);
+        case kBufferAccessOp_UMax: return max(a, b);
+        case kBufferAccessOp_SMin: return uint(min(int(a), int(b)));
+        case kBufferAccessOp_SMax: return uint(max(int(a), int(b)));
+        case kBufferAccessOp_SAbs: return uint(abs(int(a)));
+        case kBufferAccessOp_BitFieldUExtract: return bitfieldExtract(a, int(b), int(c));
+        case kBufferAccessOp_BitFieldSExtract: return uint(bitfieldExtract(int(a), int(b), int(c)));
+        case kBufferAccessOp_BitCount: return uint(bitCount(a));
+        case kBufferAccessOp_BitReverse: return bitfieldReverse(a);
+        case kBufferAccessOp_FAdd: return floatBitsToUint(fa + fb);
+        case kBufferAccessOp_FSub: return floatBitsToUint(fa - fb);
+        case kBufferAccessOp_FMul: return floatBitsToUint(fa * fb);
+        case kBufferAccessOp_FDiv: return floatBitsToUint(fa / fb);
+        case kBufferAccessOp_FNegate: return a ^ 0x80000000u;
+        case kBufferAccessOp_FEqual: return uint(fa == fb);
+        case kBufferAccessOp_FLess: return uint(fa < fb);
+        case kBufferAccessOp_FLessEqual: return uint(fa <= fb);
+        case kBufferAccessOp_FToU: return uint(fa);
+        case kBufferAccessOp_FToS: return uint(int(fa));
+        case kBufferAccessOp_SToF: return floatBitsToUint(float(int(a)));
+        case kBufferAccessOp_UToF: return floatBitsToUint(float(a));
+        case kBufferAccessOp_Floor: return floatBitsToUint(floor(fa));
+        case kBufferAccessOp_FMin: return floatBitsToUint(min(fa, fb));
+        case kBufferAccessOp_FMax: return floatBitsToUint(max(fa, fb));
+        default: return 0;
+    }
+}
+
+// CLAUDE_COMMENT Interpret the program, until its end or the first error
+void RunProgram() {
+    uint instruction_i = 0;
+    for (uint step = 0; step < pc.header.max_steps; ++step) {
+        const uvec4 instruction = job.code.instructions[instruction_i++];
+        const uint opcode = instruction.x & 0xFF;
+        const uint immediates = instruction.x >> kBufferAccess_ImmediateShift;
+        // CLAUDE_COMMENT Masking keeps accesses inside |registers|, even if the value ends up being unused
+        const uint dst = (instruction.x >> kBufferAccess_DstShift) & kBufferAccess_RegisterMask;
+        const uint a = (immediates & 1) != 0 ? instruction.y : registers[instruction.y & kBufferAccess_RegisterMask];
+        const uint b = (immediates & 2) != 0 ? instruction.z : registers[instruction.z & kBufferAccess_RegisterMask];
+        const uint c = (immediates & 4) != 0 ? instruction.w : registers[instruction.w & kBufferAccess_RegisterMask];
+
+        switch (opcode) {
+            case kBufferAccessOp_End:
+                return;
+            case kBufferAccessOp_Jump:
+                instruction_i = a;
+                break;
+            case kBufferAccessOp_Branch:
+                instruction_i = a != 0 ? b : c;
+                break;
+            case kBufferAccessOp_LoadIndexed:
+                if (a >= c) {
+                    return;
+                }
+                registers[dst] = registers[(b + a) & kBufferAccess_RegisterMask];
+                break;
+            case kBufferAccessOp_StoreIndexed:
+                if (a >= c) {
+                    return;
+                }
+                registers[(dst + a) & kBufferAccess_RegisterMask] = b;
+                break;
+            case kBufferAccessOp_LoadPushConstant: {
+                const uint dword_i = (a + b) / 4;
+                if (dword_i >= kBufferAccess_PushConstantDwords) {
+                    return;
+                }
+                registers[dst] = job.push_constants.data[dword_i];
+            } break;
+            case kBufferAccessOp_LoadBuiltIn:
+                registers[dst] = a < kBufferAccess_BuiltInCount ? built_ins[a] : 0;
+                break;
+            case kBufferAccessOp_LoadBuffer:
+            case kBufferAccessOp_BufferSize:
+            case kBufferAccessOp_Check: {
+                const uvec4 binding_info = job.code.instructions[instruction_i++];
+                const uint byte_offset = b + c;
+                DescriptorEncoding encoding;
+                if (!GetDescriptor(binding_info, a, encoding)) {
+                    return;
+                }
+                const bool is_null = (encoding.id & kNullDescriptor) == kNullDescriptor;
+
+                if (opcode == kBufferAccessOp_Check) {
+                    if (!is_null && byte_offset >= encoding.dword_0) {
+                        ReportError(binding_info.w, binding_info.x & kBufferAccess_SetMask, binding_info.y + a, byte_offset,
+                                    encoding.dword_0);
+                        return;
+                    }
+                } else if (opcode == kBufferAccessOp_BufferSize) {
+                    registers[dst] = is_null ? 0 : encoding.dword_0;
+                } else if (is_null) {
+                    registers[dst] = 0;
+                } else {
+                    // CLAUDE_COMMENT Buffers with no address can't be read (Example: sparse buffers)
+                    if (encoding.dwords_1_2 == uvec2(0) || encoding.dword_0 < 4 || byte_offset > encoding.dword_0 - 4) {
+                        return;
+                    }
+                    uvec2 address = encoding.dwords_1_2;
+                    if ((binding_info.x & kBufferAccess_FlagDynamicOffset) != 0) {
+                        const uint set_start = job.dynamic_offsets.data[binding_info.x & kBufferAccess_SetMask];
+                        address = AddOffset(address, job.dynamic_offsets.data[set_start + binding_info.w + a]);
+                    }
+                    registers[dst] = LoadDword(address, byte_offset);
+                }
+            } break;
+            default:
+                registers[dst] = Compute(opcode, a, b, c);
+                break;
+        }
+    }
+}
+
+layout(local_size_x = kBufferAccess_LocalSize) in;
+void main() {
+    const uint thread = gl_GlobalInvocationID.x;
+
+    // CLAUDE_COMMENT Threads are given to jobs in order, find the last job starting before this thread
+    uint job_i = 0;
+    uint job_count = pc.header.job_count;
+    if (job_count == 0) {
+        return;
+    }
+    while (job_count > 1) {
+        const uint half_count = job_count / 2;
+        if (pc.header.jobs.jobs[job_i + half_count].first_thread <= thread) {
+            job_i += half_count;
+            job_count -= half_count;
+        } else {
+            job_count = half_count;
+        }
+    }
+
+    job_index = job_i;
+    const uint invocation = thread - job.first_thread;
+    if (invocation >= job.thread_count || !SetInvocation(invocation)) {
+        return;
+    }
+    RunProgram();
+}

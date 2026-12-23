@@ -29,6 +29,7 @@
 #include "gpuav/resources/gpuav_vulkan_objects.h"
 #include "gpuav/shaders/validation_cmd/build_acceleration_structures.h"
 #include "gpuav/syncval/gpuav_syncval.h"
+#include "gpuav/validation_cmd/gpuav_buffer_access.h"
 #include "gpuav/validation_cmd/gpuav_draw.h"
 
 #include "gpuav/validation_cmd/gpuav_ray_tracing.h"
@@ -111,6 +112,7 @@ void CommandBufferSubState::AllocateResources(const Location& loc) {
 
 // Common logic after any draw/dispatch/traceRays
 void CommandBufferSubState::RecordActionCommand(LastBound& last_bound, const Location&) {
+    valcmd::BufferAccessEndCommand(*this);
     PostCallSetupShaderInstrumentationResources(gpuav_, *this, last_bound);
     IncrementActionCommandCount(last_bound.bind_point);
 
@@ -167,13 +169,19 @@ void CommandBufferSubState::RecordBindResourceHeap() { descriptor::UpdateBoundDe
 void CommandBufferSubState::RecordBindSamplerHeap() { descriptor::UpdateBoundDescriptorHeap(gpuav_, *this, true); }
 
 void CommandBufferSubState::RecordEndRendering(const VkRenderingEndInfoEXT*) {
+    valcmd::BufferAccessEndRenderPass(*this);
     syncval::CopyDrawCounts(*this);
     valcmd::FlushValidationCmds(gpuav_, *this);
 }
 
 void CommandBufferSubState::RecordEndRenderPass(const VkSubpassEndInfo*, const Location&) {
+    valcmd::BufferAccessEndRenderPass(*this);
     syncval::CopyDrawCounts(*this);
     valcmd::FlushValidationCmds(gpuav_, *this);
+}
+
+void CommandBufferSubState::RecordExecuteCommand(vvl::CommandBuffer& secondary_command_buffer, uint32_t, const Location&) {
+    valcmd::BufferAccessExecuteCommands(*this, SubState(secondary_command_buffer));
 }
 
 // For things like vkCmdCopyImage there is no "last bound" as not shaders are attached to it
@@ -836,8 +844,19 @@ void ImageViewSubState::Destroy() { id_tracker.reset(); }
 
 void ImageViewSubState::NotifyInvalidate(const vvl::StateObject::NodeList& invalid_nodes, bool unlink) { id_tracker.reset(); }
 
-BufferSubState::BufferSubState(vvl::Buffer& obj, DescriptorIdPool& id_pool)
-    : vvl::BufferSubState(obj), id_tracker(std::in_place, id_pool) {}
+BufferSubState::BufferSubState(Validator& validator, vvl::Buffer& obj, DescriptorIdPool& id_pool)
+    : vvl::BufferSubState(obj), id_tracker(std::in_place, id_pool), validator_(validator) {}
+
+VkDeviceAddress BufferSubState::GetDeviceAddress() const {
+    if (base.Destroyed() || base.sparse || !base.unprotected || !base.IsMemoryBound() ||
+        !(base.usage & kShaderReadableBufferUsages)) {
+        return 0;
+    }
+    if (device_address_ == 0) {
+        device_address_ = validator_.device_state->GetBufferDeviceAddressHelper(base.VkHandle(), &validator_.modified_extensions);
+    }
+    return device_address_;
+}
 
 void BufferSubState::Destroy() { id_tracker.reset(); }
 

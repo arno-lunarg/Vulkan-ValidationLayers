@@ -97,6 +97,11 @@ struct DescriptorChecksClassicCbState {
     vko::BufferRange<shader::BoundDescriptorSetsSSBO> last_bound_desc_sets_ssbo;
 };
 
+vko::GpuPointer<shader::BoundDescriptorSetsSSBO> GetLastBoundDescSetsAddress(const CommandBufferSubState& cb) {
+    const auto* dc_cb_state = cb.shared_resources_cache.TryGet<DescriptorChecksClassicCbState>();
+    return {dc_cb_state ? dc_cb_state->last_bound_desc_sets_ssbo.device_address : 0};
+}
+
 void DescriptorChecksClassicOnFinishDeviceSetup(Validator& gpuav) {
     if (!gpuav.gpuav_settings.shader_instrumentation.descriptor_checks) {
         gpuav.shared_resources_cache.GetOrCreate<DescriptorIdPool>(gpuav, 0);

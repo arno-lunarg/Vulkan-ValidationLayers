@@ -55,7 +55,7 @@ void Validator::Created(vvl::ImageView& obj) {
 }
 void Validator::Created(vvl::Buffer& obj) {
     DescriptorIdPool& desc_id_pool = shared_resources_cache.Get<DescriptorIdPool>();
-    obj.SetSubState(container_type, std::make_unique<BufferSubState>(obj, desc_id_pool));
+    obj.SetSubState(container_type, std::make_unique<BufferSubState>(*this, obj, desc_id_pool));
 }
 void Validator::Created(vvl::BufferView& obj) {
     DescriptorIdPool& desc_id_pool = shared_resources_cache.Get<DescriptorIdPool>();

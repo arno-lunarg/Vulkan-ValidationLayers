@@ -23,6 +23,7 @@ namespace gpuav {
 class Validator;
 class CommandBufferSubState;
 namespace shader {
+struct BoundDescriptorSetsSSBO;
 struct InitializedStatus;
 }  // namespace shader
 
@@ -67,5 +68,7 @@ class DescriptorIdTracker {
 
 void DescriptorChecksClassicOnFinishDeviceSetup(Validator& gpuav);
 void RegisterDescriptorChecksClassicValidation(Validator& gpuav, CommandBufferSubState& cb);
+// CLAUDE_COMMENT Returns 0 if no descriptor set was bound
+vko::GpuPointer<shader::BoundDescriptorSetsSSBO> GetLastBoundDescSetsAddress(const CommandBufferSubState& cb);
 
 }  // namespace gpuav

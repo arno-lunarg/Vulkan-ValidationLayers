@@ -67,7 +67,9 @@ void Instance::AddFeatures(VkPhysicalDevice physical_device, vku::safe_VkDeviceC
     VkPhysicalDeviceScalarBlockLayoutFeatures supported_scalar_feature = vku::InitStructHelper(&supported_bda_feature);
     VkPhysicalDeviceVulkanMemoryModelFeatures supported_memory_model_feature = vku::InitStructHelper(&supported_scalar_feature);
     VkPhysicalDeviceTimelineSemaphoreFeatures supported_timeline_feature = vku::InitStructHelper(&supported_memory_model_feature);
-    VkPhysicalDeviceFeatures2 features_2 = vku::InitStructHelper(&supported_timeline_feature);
+    VkPhysicalDeviceConditionalRenderingFeaturesEXT supported_conditional_rendering_feature =
+        vku::InitStructHelper(&supported_timeline_feature);
+    VkPhysicalDeviceFeatures2 features_2 = vku::InitStructHelper(&supported_conditional_rendering_feature);
     DispatchGetPhysicalDeviceFeatures2(physical_device, &features_2);
 
     std::string adjustment_warnings;
@@ -372,6 +374,34 @@ void Instance::AddFeatures(VkPhysicalDevice physical_device, vku::safe_VkDeviceC
             // Only adds if not found already
             vku::AddExtension(*modified_create_info, VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
             add_16bit_access();
+        }
+    }
+
+    // CLAUDE_COMMENT Safe mode uses it to skip draws/dispatches with an invalid buffer access, see gpuav_buffer_access.h
+    if (gpuav_settings.safe_mode && gpuav_settings.shader_instrumentation.descriptor_checks) {
+        if (!supported_conditional_rendering_feature.conditionalRendering ||
+            !IsExtensionAvailable(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME, available_extensions)) {
+            adjustment_warnings +=
+                "\tVK_EXT_conditional_rendering is not available on selected device, draws/dispatches with an out of bounds buffer "
+                "access will be reported but still executed\n";
+        } else {
+            // Only adds if not found already
+            vku::AddExtension(*modified_create_info, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
+            if (auto* conditional_rendering_feature = const_cast<VkPhysicalDeviceConditionalRenderingFeaturesEXT*>(
+                    vku::FindStructInPNextChain<VkPhysicalDeviceConditionalRenderingFeaturesEXT>(modified_create_info))) {
+                if (!conditional_rendering_feature->conditionalRendering) {
+                    adjustment_warnings +=
+                        "\tForcing VkPhysicalDeviceConditionalRenderingFeaturesEXT::conditionalRendering to VK_TRUE\n";
+                    conditional_rendering_feature->conditionalRendering = VK_TRUE;
+                }
+            } else {
+                adjustment_warnings +=
+                    "\tAdding a VkPhysicalDeviceConditionalRenderingFeaturesEXT to pNext with conditionalRendering set to "
+                    "VK_TRUE\n";
+                VkPhysicalDeviceConditionalRenderingFeaturesEXT new_conditional_rendering_feature = vku::InitStructHelper();
+                new_conditional_rendering_feature.conditionalRendering = VK_TRUE;
+                vku::AddToPnext(*modified_create_info, new_conditional_rendering_feature);
+            }
         }
     }
 

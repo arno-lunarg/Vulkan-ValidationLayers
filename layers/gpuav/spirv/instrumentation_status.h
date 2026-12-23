@@ -24,11 +24,15 @@
 // the CPU code can just look and match it.
 
 #include <vulkan/vulkan_core.h>
+#include <algorithm>
+#include <memory>
 #include <vector>
 #include "state_tracker/descriptor_mode.h"
 
 namespace gpuav {
 namespace spirv {
+
+struct BufferAccessProgram;
 
 struct HeapMappingStatus {
     uint32_t mapping_index = 0;  // index into pMappings[]
@@ -55,6 +59,9 @@ struct InstrumentationStatus {
         // Which mode the instrumentation descriptor set layout was built with.
         // (Only for Shader Objects)
         vvl::DescriptorMode descriptor_mode = vvl::DescriptorModeUnknown;
+
+        // CLAUDE_COMMENT Shaders with UBO/SSBO accesses to validate before running the command
+        std::vector<std::shared_ptr<const BufferAccessProgram>> buffer_access_programs;
     } host;
 
     // Things that will be read back only on an error message
@@ -70,6 +77,13 @@ struct InstrumentationStatus {
         host.has_debug_printf |= other.host.has_debug_printf;
         if (other.host.descriptor_mode != vvl::DescriptorModeUnknown) {
             host.descriptor_mode = other.host.descriptor_mode;
+        }
+        // CLAUDE_COMMENT The same library can be appended many times
+        for (auto& program : other.host.buffer_access_programs) {
+            auto& programs = host.buffer_access_programs;
+            if (std::find(programs.begin(), programs.end(), program) == programs.end()) {
+                programs.emplace_back(std::move(program));
+            }
         }
     }
 };

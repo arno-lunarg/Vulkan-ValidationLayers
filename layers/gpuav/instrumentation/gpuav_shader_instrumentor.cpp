@@ -47,6 +47,7 @@
 
 #include "gpuav/spirv/module.h"
 #include "gpuav/spirv/descriptor_indexing_oob_pass.h"
+#include "gpuav/spirv/buffer_access_pass.h"
 #include "gpuav/spirv/buffer_device_address_pass.h"
 #include "gpuav/spirv/descriptor_indexing_oob_pass.h"
 #include "gpuav/spirv/descriptor_class_general_buffer_pass.h"
@@ -1347,6 +1348,7 @@ void GpuShaderInstrumentor::BuildDescriptorSetLayoutInfo(const vvl::DescriptorSe
     binding_layouts.resize(binding_count);
 
     uint32_t start = 0;
+    uint32_t dynamic_start = 0;
     auto dsl_bindings = set_layout_state.GetBindings();
     for (uint32_t binding_index = 0; binding_index < dsl_bindings.size(); binding_index++) {
         auto& dsl_binding = dsl_bindings[binding_index];
@@ -1359,6 +1361,13 @@ void GpuShaderInstrumentor::BuildDescriptorSetLayoutInfo(const vvl::DescriptorSe
             const bool variable_count = (flags & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT) != 0;
             binding_layouts[dsl_binding.binding] = {start, dsl_binding.descriptorCount, variable_count};
             start += dsl_binding.descriptorCount;
+        }
+
+        // CLAUDE_COMMENT Dynamic offsets are ordered by binding number
+        if (vvl::IsDynamicDescriptor(dsl_binding.descriptorType)) {
+            binding_layouts[dsl_binding.binding].dynamic = true;
+            binding_layouts[dsl_binding.binding].dynamic_start = dynamic_start;
+            dynamic_start += dsl_binding.descriptorCount;
         }
 
         if (vvl::IsBindless(flags)) {
@@ -1985,15 +1994,28 @@ void GpuShaderInstrumentor::InstrumentShader(const vvl::span<const uint32_t>& in
     // If descriptor indexing is enabled, enable length checks and updated descriptor checks
     if (gpuav_settings.shader_instrumentation.descriptor_checks) {
         if (interface.descriptor_mode == vvl::DescriptorModeClassic) {
+            // CLAUDE_COMMENT Those are not supported (yet) by the buffer access validation shader
+            const bool instrument_buffer_accesses = (interface.entry_point_stage & kShaderStageAllRayTracing) != 0 ||
+                                                    module.HasCapability(spv::CapabilityCooperativeMatrixKHR);
+            if (!instrument_buffer_accesses && (!interface.robustness.uniform_buffer || !interface.robustness.storage_buffer)) {
+                // CLAUDE_COMMENT UBO/SSBO accesses are validated before the draw/dispatch, see gpuav_buffer_access.h
+                spirv::BufferAccessPass buffer_access_pass(module);
+                buffer_access_pass.Run();
+                // CLAUDE_COMMENT Shader is not modified, but has to be tracked as if it was: errors are reported with its unique id
+                modified |= !out_status.host.buffer_access_programs.empty();
+            }
+
             // Will wrap descriptor indexing with if/else to prevent crashing if OOB
             spirv::DescriptorIndexingOOBPass oob_pass(module);
             modified |= oob_pass.Run();
 
             // Depending on the DescriptorClass, will add dedicated check
             if (!interface.robustness.uniform_buffer || !interface.robustness.storage_buffer) {
-                // This check is for catching OOB in a UBO/SSBO which is caught with robustBufferAccess
-                spirv::DescriptorClassGeneralBufferPass general_buffer_pass(module);
-                modified |= general_buffer_pass.Run();
+                if (instrument_buffer_accesses) {
+                    // This check is for catching OOB in a UBO/SSBO which is caught with robustBufferAccess
+                    spirv::DescriptorClassGeneralBufferPass general_buffer_pass(module);
+                    modified |= general_buffer_pass.Run();
+                }
 
                 // Details being worked out in https://gitlab.khronos.org/vulkan/vulkan/-/issues/3977
                 // But for what we are checking for, can rely on robustBufferAccess
@@ -2180,6 +2202,30 @@ static std::string LookupDebugUtilsNameNoLock(const DebugReport* debug_report, c
     return object_label;
 }
 
+static const char* GetStageName(uint32_t execution_model) {
+    switch (execution_model) {
+        case shader::kExecutionModel_TessellationControl:
+            return "Tessellation Control";
+        case shader::kExecutionModel_TessellationEvaluation:
+            return "Tessellation Eval";
+        case shader::kExecutionModel_Geometry:
+            return "Geometry";
+        case shader::kExecutionModel_Fragment:
+            return "Fragment";
+        case shader::kExecutionModel_GLCompute:
+            return "Compute";
+        case shader::kExecutionModel_TaskEXT:
+            return "TaskEXT";
+        case shader::kExecutionModel_MeshEXT:
+            return "MeshEXT";
+        case shader::kExecutionModel_Vertex:
+            return "Vertex";
+        default:
+            assert(false);
+            return "Unknown";
+    }
+}
+
 // Generate the stage-specific part of the message.
 static void GenerateStageMessage(std::ostringstream& ss, const shader::GpuAvRecordHeader& error_record_header,
                                  const std::vector<uint32_t>& instructions) {
@@ -2187,6 +2233,12 @@ static void GenerateStageMessage(std::ostringstream& ss, const shader::GpuAvReco
     const uint32_t stage_info_0 = error_record_header.stage_info_0;
     const uint32_t stage_info_1 = error_record_header.stage_info_1;
     const uint32_t stage_info_2 = error_record_header.stage_info_2;
+
+    // CLAUDE_COMMENT Error was found by a validation shader, before running the application shader
+    if (stage_info_2 == shader::kStageInfo_UnknownInvocation) {
+        ss << "Stage = " << GetStageName(stage_id) << ". The shader invocation is not known.\n";
+        return;
+    }
 
     switch (stage_id) {
         case shader::kExecutionModel_Vertex: {

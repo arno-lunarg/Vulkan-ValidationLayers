@@ -18,6 +18,8 @@
 # built into vvl_core rather than a separate library (which would make the two libraries depend on each other)
 set(GPU_AV_SPIRV_SOURCES
     # Passes
+    buffer_access_pass.h
+    buffer_access_pass.cpp
     descriptor_indexing_oob_pass.h
     descriptor_indexing_oob_pass.cpp
     descriptor_class_general_buffer_pass.h
@@ -52,6 +54,8 @@ set(GPU_AV_SPIRV_SOURCES
     # Framework
     access_path.h
     access_path.cpp
+    buffer_access_program.h
+    buffer_access_program.cpp
     cooperative_matrix.h
     function_basic_block.h
     function_basic_block.cpp

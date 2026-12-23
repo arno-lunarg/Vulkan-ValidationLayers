@@ -32,6 +32,7 @@ struct DescriptorEncoding {
     uint dword_0;
     // As of writing only used for Acceleration Structure descriptors,
     // see corresponding GetDescriptorEncoding in gpuav_descriptor_set.cpp
+    // CLAUDE_COMMENT Also used for uniform/storage buffers: address of the bound range, 0 if shaders can't read it
     uvec2 dwords_1_2;
 
 #ifdef __cplusplus

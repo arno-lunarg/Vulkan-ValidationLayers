@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <vector>
 #include <vulkan/utility/vk_safe_struct.hpp>
@@ -179,6 +180,7 @@ class CommandBufferSubState : public vvl::CommandBufferSubState {
 
     void RecordEndRendering(const VkRenderingEndInfoEXT *pRenderingEndInfo) final;
     void RecordEndRenderPass(const VkSubpassEndInfo *subpass_end_info, const Location &loc) final;
+    void RecordExecuteCommand(vvl::CommandBuffer& secondary_command_buffer, uint32_t cmd_index, const Location& loc) final;
 
     vko::GpuResourcesManager gpu_resources_manager;
 
@@ -369,14 +371,26 @@ static inline const ImageViewSubState &SubState(const vvl::ImageView &obj) {
     return *static_cast<const ImageViewSubState *>(obj.SubState(LayerObjectTypeGpuAssisted));
 }
 
+// CLAUDE_COMMENT Buffers that validation shaders can read using their address
+static constexpr VkBufferUsageFlags2 kShaderReadableBufferUsages =
+    VK_BUFFER_USAGE_2_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_2_INDEX_BUFFER_BIT |
+    VK_BUFFER_USAGE_2_INDIRECT_BUFFER_BIT;
+
 class BufferSubState : public vvl::BufferSubState {
   public:
-    BufferSubState(vvl::Buffer& obj, DescriptorIdPool& id_pool);
+    BufferSubState(Validator& validator, vvl::Buffer& obj, DescriptorIdPool& id_pool);
     void Destroy() override;
     void NotifyInvalidate(const vvl::StateObject::NodeList &invalid_nodes, bool unlink) override;
 
+    // CLAUDE_COMMENT Returns 0 if a validation shader can't read the buffer
+    VkDeviceAddress GetDeviceAddress() const;
+
     DescriptorId Id() const { return id_tracker ? id_tracker->id : 0; }
     std::optional<DescriptorIdTracker> id_tracker;
+
+  private:
+    const Validator& validator_;
+    mutable std::atomic<VkDeviceAddress> device_address_ = 0;
 };
 static inline BufferSubState &SubState(vvl::Buffer &obj) {
     return *static_cast<BufferSubState *>(obj.SubState(LayerObjectTypeGpuAssisted));

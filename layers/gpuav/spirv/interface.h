@@ -61,6 +61,9 @@ struct BindingLayout {
     uint32_t start;
     uint32_t count;
     bool variable_count = false;
+    // CLAUDE_COMMENT For dynamic uniform/storage buffers, index of the first dynamic offset inside the descriptor set
+    bool dynamic = false;
+    uint32_t dynamic_start = 0;
 };
 
 // When instrumenting, we need information about the array of VkDescriptorSetLayouts. The core issue is that for pipelines, we

@@ -90,8 +90,16 @@ DescriptorId GetId(const StateObject* obj, bool allow_null = true) {
 }
 
 static shader::DescriptorEncoding GetDescriptorEncoding(const vvl::BufferDescriptor& desc) {
-    return shader::DescriptorEncoding(DescriptorClass::GeneralBuffer, GetId(desc.GetBufferState()),
-                                      static_cast<uint32_t>(desc.GetEffectiveRange()));
+    shader::DescriptorEncoding encoding(DescriptorClass::GeneralBuffer, GetId(desc.GetBufferState()),
+                                        static_cast<uint32_t>(desc.GetEffectiveRange()));
+    // CLAUDE_COMMENT Needed to validate accesses using an offset loaded from another buffer
+    if (const vvl::Buffer* buffer_state = desc.GetBufferState()) {
+        if (const VkDeviceAddress buffer_address = SubState(*buffer_state).GetDeviceAddress()) {
+            const VkDeviceAddress address = buffer_address + desc.GetOffset();
+            encoding.dwords_1_2 = {static_cast<uint32_t>(address), static_cast<uint32_t>(address >> 32)};
+        }
+    }
+    return encoding;
 }
 
 static shader::DescriptorEncoding GetDescriptorEncoding(const vvl::TexelDescriptor& desc) {
@@ -359,6 +367,20 @@ vko::GpuPointer<shader::DescriptorEncodings> DescriptorSetSubState::GetDescripto
     last_used_version_ = current_version;
 
     return {descriptor_encodings_.Address()};
+}
+
+vko::GpuPointer<shader::DescriptorEncodings> DescriptorSetSubState::CopyDescriptorEncodings(CommandBufferSubState& cb) const {
+    if (descriptor_count_ == 0) {
+        return {0};
+    }
+
+    const auto encodings = cb.gpu_resources_manager.GetArrayBufferRange<shader::DescriptorEncodings>(
+        vko::BufferCacheType::HostCoherent, descriptor_count_);
+    uint32_t index = 0;
+    for (const auto& binding : base) {
+        GetBindingEncodingsHelper(binding.get(), encodings.mapped_ptr->encodings(), index);
+    }
+    return encodings.DeviceAddress();
 }
 
 void DescriptorSetSubState::NotifyUpdate() { current_version_++; }

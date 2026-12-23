@@ -304,6 +304,8 @@ target_sources(vvl_core PRIVATE
     gpuav/validation_cmd/gpuav_dispatch.cpp
     gpuav/validation_cmd/gpuav_ray_tracing.h
     gpuav/validation_cmd/gpuav_ray_tracing.cpp
+    gpuav/validation_cmd/gpuav_buffer_access.h
+    gpuav/validation_cmd/gpuav_buffer_access.cpp
     gpuav/validation_cmd/gpuav_copy_buffer_to_image.h
     gpuav/validation_cmd/gpuav_copy_buffer_to_image.cpp
     gpuav/validation_cmd/gpuav_copy_memory_indirect.h
